@@ -1,0 +1,1685 @@
+import json
+import os
+import sys
+import io
+import threading
+import logging
+from typing import Optional, Dict, List, Any
+import tkinter as tk
+from tkinter import messagebox, filedialog, Toplevel
+
+# 配置日志
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='[APP] %(asctime)s - %(levelname)s - %(message)s',
+    datefmt='%H:%M:%S'
+)
+logger = logging.getLogger(__name__)
+
+try:
+    import ttk
+    HAS_TTK = True
+except ImportError:
+    HAS_TTK = False
+
+try:
+    from tkinterdnd2 import DND_FILES
+    HAS_DND = True
+except ImportError:
+    HAS_DND = False
+
+try:
+    from PIL import Image, ImageTk
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
+from core.zip_extractor import ZipExtractor
+from core.database import Database
+from core.importer import Importer, ImportResult
+from core.remover import Remover
+from core.scanner import Scanner
+from core.var_parser import VarParser
+from gui.canvas_list import VarCanvas
+from gui.detail_panel import DetailPanel
+from gui.config_dialog import ConfigDialog
+from gui.delete_dialog import DeleteConfirmDialog, BatchDeleteConfirmDialog
+from gui.library_dialog import show_library_dialog
+
+
+def _get_config_path() -> str:
+    if getattr(sys, 'frozen', False):
+        base_dir = os.path.dirname(sys.executable)
+    else:
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_dir, 'config.json')
+
+
+class VargoApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title("vargo")
+        # 适配屏幕大小
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        w = min(1280, screen_w - 100)
+        h = min(900, screen_h - 100)
+        self.root.geometry(f"{w}x{h}")
+        self.root.minsize(950, 700)
+
+        self.config_path = _get_config_path()
+        self.config = self._load_config()
+
+        self.db: Optional[Database] = None
+        self.scanner: Optional[Scanner] = None
+        self.importer: Optional[Importer] = None
+        self.remover: Optional[Remover] = None
+
+        self.current_import_result: Optional[ImportResult] = None
+        self.current_import_dir: Optional[str] = None
+        self.is_scanning = False
+        self.scan_cancelled = False
+
+        self._setup_style()
+        self._setup_ui()
+        self._init_system()
+
+    def _setup_style(self):
+        style = ttk.Style() if HAS_TTK else None
+
+        if HAS_TTK:
+            try:
+                style.theme_use('clam')
+            except:
+                pass
+
+        self.colors = {
+            'bg_primary': '#1a2634',
+            'bg_secondary': '#243447',
+            'bg_card': '#2d3f54',
+            'bg_card_hover': '#374a5e',
+            'accent_blue': '#4a9eff',
+            'accent_green': '#2ecc71',
+            'accent_red': '#e74c3c',
+            'accent_orange': '#f39c12',
+            'text_primary': '#ffffff',
+            'text_secondary': '#a0b4c8',
+            'text_muted': '#6b7d8f',
+            'border': '#3d5066',
+            'drop_zone': '#1e3a5f',
+            'drop_zone_active': '#2a5a8f',
+            'selected_hover': '#3a8eef',
+        }
+
+    def _load_config(self) -> dict:
+        self.config_created = False
+        if os.path.exists(self.config_path):
+            try:
+                with open(self.config_path, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            except Exception:
+                pass
+        self._save_default_config()
+        return {'addon_packages_dir': '', 'db_path': 'vargo.db', 'zip_password': ''}
+
+    def _save_default_config(self):
+        default_config = {'addon_packages_dir': '', 'db_path': 'vargo.db', 'zip_password': ''}
+        try:
+            with open(self.config_path, 'w', encoding='utf-8') as f:
+                json.dump(default_config, f, indent=4, ensure_ascii=False)
+            self.config_created = True
+        except Exception:
+            pass
+
+    def _setup_ui(self):
+        self.root.configure(bg=self.colors['bg_primary'])
+
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(1, weight=1)
+
+        self._create_header()
+        self._create_main_content()
+
+    def _create_header(self):
+        header = tk.Frame(self.root, bg=self.colors['bg_primary'], height=60)
+        header.grid(row=0, column=0, sticky='ew')
+        header.columnconfigure(0, weight=1)
+        header.columnconfigure(1, weight=1)
+        header.columnconfigure(2, weight=1)
+
+        title_frame = tk.Frame(header, bg=self.colors['bg_primary'])
+        title_frame.grid(row=0, column=1, sticky='ns')
+
+        tk.Label(title_frame, text="vargo", bg=self.colors['bg_primary'],
+                 fg=self.colors['text_primary'], font=('Segoe UI', 20, 'bold')).pack(pady=(12, 2))
+
+        self.subtitle_label = tk.Label(title_frame, text="", bg=self.colors['bg_primary'],
+                                        fg=self.colors['text_secondary'], font=('Segoe UI', 10))
+        self.subtitle_label.pack(pady=(0, 8))
+
+        btn_frame = tk.Frame(header, bg=self.colors['bg_primary'])
+        btn_frame.grid(row=0, column=0, sticky='w', padx=20)
+
+        self._make_header_btn(btn_frame, "⚙ 设置", self._open_config).pack(side='left', padx=3)
+        self._make_header_btn(btn_frame, "📁 打开目录", self._open_addon_dir).pack(side='left', padx=3)
+        self._make_header_btn(btn_frame, "📚 从资料库导入", self._open_library_import).pack(side='left', padx=3)
+        self._make_header_btn(btn_frame, "▶ 启动游戏", self._launch_game, highlight_color=self.colors['accent_green']).pack(side='left', padx=3)
+        self._make_header_btn(btn_frame, "❓ 使用说明", self._show_help).pack(side='left', padx=3)
+
+        status_frame = tk.Frame(header, bg=self.colors['bg_primary'])
+        status_frame.grid(row=0, column=2, sticky='e', padx=20)
+
+        self.status_label = tk.Label(status_frame, text="", bg=self.colors['bg_primary'],
+                                      fg=self.colors['text_secondary'], font=('Segoe UI', 10))
+        self.status_label.pack(side='right', pady=15)
+
+    def _make_header_btn(self, parent, text, command, highlight_color=None):
+        bg = highlight_color if highlight_color else self.colors['bg_secondary']
+        btn = tk.Label(parent, text=text, bg=bg, fg=self.colors['text_primary'],
+                       font=('Segoe UI', 10), padx=15, pady=8, cursor='hand1')
+        btn.bind('<Button-1>', lambda e: command())
+        btn.bind('<Enter>', lambda e: btn.configure(bg=self.colors['bg_card_hover']))
+        btn.bind('<Leave>', lambda e: btn.configure(bg=bg))
+        return btn
+
+    def _create_main_content(self):
+        main_frame = tk.Frame(self.root, bg=self.colors['bg_primary'])
+        main_frame.grid(row=1, column=0, sticky='nsew', padx=15, pady=(0, 15))
+        main_frame.columnconfigure(0, weight=4)
+        main_frame.columnconfigure(1, weight=5)
+        main_frame.rowconfigure(0, weight=1)
+
+        self._create_left_panel(main_frame)
+        self._create_right_panel(main_frame)
+
+    def _create_left_panel(self, parent):
+        left_container = tk.Frame(parent, bg=self.colors['bg_primary'])
+        left_container.grid(row=0, column=0, sticky='nsew', padx=(0, 10))
+        left_container.columnconfigure(0, weight=1)
+        left_container.rowconfigure(2, weight=1)
+
+        search_card = self._make_card(left_container)
+        search_card.grid(row=0, column=0, sticky='ew', pady=(0, 10))
+
+        search_frame = tk.Frame(search_card, bg=self.colors['bg_card'])
+        search_frame.pack(fill='x', padx=10, pady=10)
+
+        tk.Label(search_frame, text="🔍 搜索", bg=self.colors['bg_card'],
+                 fg=self.colors['text_secondary'], font=('Segoe UI', 10, 'bold')).pack(anchor='w')
+
+        search_input_frame = tk.Frame(search_frame, bg=self.colors['bg_card'])
+        search_input_frame.pack(fill='x', pady=(8, 0))
+
+        self.search_entry = tk.Entry(search_input_frame, font=('Segoe UI', 11), bg=self.colors['bg_secondary'],
+                                     fg=self.colors['text_primary'], insertbackground=self.colors['text_primary'],
+                                     relief='flat', bd=0)
+        self.search_entry.pack(side='left', fill='x', expand=True, padx=(0, 8))
+        self.search_entry.bind('<Return>', lambda e: self._on_search())
+
+        self._make_action_btn(search_input_frame, "搜索", self._on_search,
+                              self.colors['accent_blue']).pack(side='left', padx=2)
+        self._make_action_btn(search_input_frame, "清除", self._clear_search,
+                              self.colors['text_muted']).pack(side='left')
+
+        # 类型筛选栏
+        type_filter_card = self._make_card(left_container)
+        type_filter_card.grid(row=1, column=0, sticky='ew', pady=(0, 10))
+
+        type_filter_frame = tk.Frame(type_filter_card, bg=self.colors['bg_card'])
+        type_filter_frame.pack(fill='x', padx=8, pady=6)
+
+        tk.Label(type_filter_frame, text="筛选:", bg=self.colors['bg_card'],
+                 fg=self.colors['text_secondary'], font=('Segoe UI', 9, 'bold')).pack(side='left', padx=(0, 6))
+
+        self._type_btns: dict[str, tk.Label] = {}
+        self._active_type: str = ""  # 当前选中的类型，空=全部
+
+        type_filters = [
+            ("全部", ""),
+            ("场景", "scene"),
+            ("服装", "clothing"),
+            ("头发", "hair"),
+            ("变形", "morph"),
+            ("插件", "plugin"),
+            ("贴图", "texture"),
+            ("资产", "asset"),
+            ("姿势", "pose"),
+            ("其他", "unknown"),
+        ]
+
+        for label_text, type_val in type_filters:
+            btn = tk.Label(type_filter_frame, text=label_text,
+                           bg=self.colors['bg_secondary'], fg=self.colors['text_secondary'],
+                           font=('Segoe UI', 8), padx=5, pady=2, cursor='hand1')
+            btn.pack(side='left', padx=1)
+            btn.bind('<Button-1>', lambda e, tv=type_val: self._on_type_filter(tv))
+            btn.bind('<Enter>', lambda e, b=btn: b.configure(bg=self.colors['accent_blue'], fg='#ffffff'))
+            btn.bind('<Leave>', lambda e, b=btn, tv=type_val:
+                     b.configure(
+                         bg=self.colors['accent_blue'] if self._active_type == tv else self.colors['bg_secondary'],
+                         fg='#ffffff' if self._active_type == tv else self.colors['text_secondary']))
+            self._type_btns[type_val] = btn
+
+        # 默认高亮"全部"按钮
+        all_btn = self._type_btns.get("")
+        if all_btn:
+            all_btn.configure(bg=self.colors['accent_blue'], fg='#ffffff')
+
+        list_card = self._make_card(left_container)
+        list_card.grid(row=2, column=0, sticky='nsew')
+
+        header_frame = tk.Frame(list_card, bg=self.colors['bg_card'])
+        header_frame.pack(fill='x', padx=15, pady=(12, 5))
+
+        tk.Label(header_frame, text="📦 已安装的 Var", bg=self.colors['bg_card'],
+                 fg=self.colors['text_primary'], font=('Segoe UI', 12, 'bold')).pack(side='left')
+
+        self.list_stats_label = tk.Label(header_frame, text="", bg=self.colors['bg_card'],
+                                          fg=self.colors['text_muted'], font=('Segoe UI', 9))
+        self.list_stats_label.pack(side='right')
+
+        self.var_canvas = VarCanvas(
+            list_card,
+            item_height=100,
+            thumb_size=70,
+            on_select=self._on_var_selected,
+            on_double_click=self._on_var_double_click
+        )
+        self.var_canvas.pack(fill='both', expand=True, padx=10, pady=(0, 5))
+
+        btn_bar = tk.Frame(list_card, bg=self.colors['bg_card'])
+        btn_bar.pack(fill='x', padx=10, pady=(0, 10))
+
+        self._make_action_btn(btn_bar, "↻ 刷新", self._refresh_var_list,
+                              self.colors['accent_blue']).pack(side='left', padx=3)
+        self._make_action_btn(btn_bar, "🗑 删除", self._delete_selected,
+                              self.colors['accent_red']).pack(side='left', padx=3)
+
+    def _create_right_panel(self, parent):
+        right_container = tk.Frame(parent, bg=self.colors['bg_primary'])
+        right_container.grid(row=0, column=1, sticky='nsew')
+        right_container.columnconfigure(0, weight=1)
+        right_container.rowconfigure(0, weight=0)  # 导入区不自动扩展
+        right_container.rowconfigure(1, weight=1)  # 详情区自动扩展
+
+        import_card = self._make_card(right_container)
+        import_card.grid(row=0, column=0, sticky='ew', pady=(0, 10))
+
+        tk.Label(import_card, text="📥 导入 Var", bg=self.colors['bg_card'],
+                 fg=self.colors['text_primary'], font=('Segoe UI', 12, 'bold'),
+                 anchor='w').pack(anchor='w', padx=15, pady=(10, 5))
+
+        self.drop_frame = tk.Frame(import_card, bg=self.colors['drop_zone'], relief='solid', bd=2)
+        self.drop_frame.pack(fill='x', padx=15, pady=10)
+        self.drop_frame.configure(highlightbackground=self.colors['border'], highlightthickness=2)
+
+        self.drop_label = tk.Label(
+            self.drop_frame,
+            text="拖拽文件夹或 .var 文件到此处\n或点击选择文件/文件夹",
+            bg=self.colors['drop_zone'], fg=self.colors['text_secondary'],
+            font=('Segoe UI', 11), justify='center', pady=18
+        )
+        self.drop_label.pack(fill='both', padx=15, pady=12)
+        self.drop_enabled = True
+        self.drop_label.bind('<Button-1>', lambda e: self._on_drop_click(e))
+        self.drop_frame.bind('<Enter>', lambda e: self._on_drop_enter())
+        self.drop_frame.bind('<Leave>', lambda e: self._on_drop_leave())
+
+        if HAS_DND:
+            self.drop_frame.drop_target_register(DND_FILES)
+            self.drop_frame.dnd_bind('<<Drop>>', self._on_drop)
+
+        self.var_selector_frame = tk.Frame(import_card, bg=self.colors['bg_card'])
+        self.var_selector_frame.pack_forget()
+
+        tk.Label(self.var_selector_frame, text="选择主 Var:", bg=self.colors['bg_card'],
+                 fg=self.colors['text_secondary'], font=('Segoe UI', 10)).pack(anchor='w', pady=(5, 3))
+
+        selector_container = tk.Frame(self.var_selector_frame, bg=self.colors['bg_card'])
+        selector_container.pack(fill='x', pady=(0, 5))
+
+        # Canvas 固定高度用于滚动
+        self.selector_canvas = tk.Canvas(selector_container, height=150,
+                                         bg=self.colors['bg_secondary'],
+                                         highlightthickness=0, relief='flat')
+        self.selector_canvas.pack(side='left', fill='both', expand=True)
+        self.selector_frame = tk.Frame(self.selector_canvas, bg=self.colors['bg_secondary'])
+        self.selector_canvas.create_window((0, 0), window=self.selector_frame, anchor='nw')
+
+        self.selector_scroll = tk.Scrollbar(selector_container, orient='vertical')
+        self.selector_scroll.pack(side='right', fill='y')
+        self.selector_scroll.config(command=self.selector_canvas.yview)
+        self.selector_canvas.config(yscrollcommand=self.selector_scroll.set)
+
+        # 递归绑定鼠标滚轮到所有子控件
+        def on_mousewheel(e):
+            self.selector_canvas.yview_scroll(int(-1 * (e.delta / 120)), 'units')
+        def bind_mousewheel_to_children(widget):
+            widget.bind('<MouseWheel>', on_mousewheel)
+            for child in widget.winfo_children():
+                bind_mousewheel_to_children(child)
+        self.selector_frame.bind('<Map>', lambda e: bind_mousewheel_to_children(self.selector_frame))
+
+        self.selector_labels = []
+        self.selector_var_indices = {}  # label索引 -> var索引
+
+        def on_selector_click(event):
+            for i, label in enumerate(self.selector_labels):
+                if label == event.widget:
+                    self.var_selector.selection_clear(0, 'end')
+                    self.var_selector.selection_set(i)
+                    self.var_selector.activate(i)
+                    self._on_var_selector_changed(None)
+                    break
+
+        def on_label_double_click(event):
+            for i, label in enumerate(self.selector_labels):
+                if label == event.widget:
+                    self.var_selector.selection_clear(0, 'end')
+                    self.var_selector.selection_set(i)
+                    self._on_var_selector_double_click()
+                    break
+
+        self.selector_frame.bind('<Button-1>', on_selector_click)
+
+        self.var_selector = tk.Listbox(selector_container, font=('Segoe UI', 10),
+                                       bg=self.colors['bg_secondary'], fg=self.colors['text_primary'],
+                                       selectbackground=self.colors['accent_blue'],
+                                       selectforeground=self.colors['text_primary'],
+                                       relief='flat', bd=0, height=3)
+        self.var_selector.pack_forget()  # 隐藏但保留用于事件处理
+        self.var_selector.bind('<<ListboxSelect>>', self._on_var_selector_changed)
+        self.var_selector.bind('<Double-Button-1>', lambda e: self._on_var_selector_double_click())
+        self.var_selector.bind('<Configure>', lambda e: self._update_selector_height())
+
+        # _create_right_panel的剩余部分
+        self.import_card = import_card
+        self.import_preview_frame = tk.Frame(import_card, bg=self.colors['bg_card'])
+        self.import_preview_frame.pack(fill='both', expand=True, padx=15, pady=(0, 10))
+
+        preview_scroll_y = tk.Scrollbar(self.import_preview_frame, orient='vertical')
+        preview_scroll_y.pack(side='right', fill='y')
+
+        self.preview_text = tk.Text(
+            self.import_preview_frame, height=18,
+            yscrollcommand=preview_scroll_y.set,
+            state='disabled', font=('Consolas', 10), bg=self.colors['bg_secondary'],
+            fg=self.colors['text_primary'], relief='flat', bd=0
+        )
+        self.preview_text.pack(side='left', fill='both', expand=True)
+        preview_scroll_y.config(command=self.preview_text.yview)
+
+        btn_frame = tk.Frame(import_card, bg=self.colors['bg_card'])
+        btn_frame.pack(fill='x', padx=15, pady=(0, 12))
+
+        self.import_btn = self._make_action_btn(btn_frame, "✓ 确认导入",
+                                                self._execute_import,
+                                                self.colors['accent_green'], wide=True)
+        self.import_btn.pack(side='left', padx=3)
+        self.import_btn.config(state='disabled')
+
+        self._make_action_btn(btn_frame, "✕ 取消", self._cancel_import,
+                              self.colors['text_muted']).pack(side='left', padx=3)
+
+        detail_card = self._make_card(right_container)
+        detail_card.grid(row=1, column=0, sticky='nsew')
+
+        tk.Label(detail_card, text="📄 Var 详情", bg=self.colors['bg_card'],
+                 fg=self.colors['text_primary'], font=('Segoe UI', 12, 'bold'),
+                 anchor='w').pack(anchor='w', padx=15, pady=(12, 5))
+
+        self.detail_panel = DetailPanel(detail_card, thumb_size=200,
+                                         on_batch_delete=self._delete_batch)
+        self.detail_panel.pack(fill='both', expand=True, padx=10, pady=(0, 10))
+
+    def _update_selector_height(self):
+        """根据项目数量动态调整列表高度，最大高度限制为150px"""
+        if not self.current_import_result:
+            return
+        count = len(self.current_import_result.main_vars)
+        line_height = 22
+        max_height = 150
+        # 限制最大高度，允许滚动
+        content_height = min(count * line_height, max_height)
+        self.selector_canvas.configure(height=content_height)
+        self.selector_canvas.update_idletasks()
+        self.selector_canvas.configure(scrollregion=self.selector_canvas.bbox('all'))
+
+    def _on_label_clicked(self, idx):
+        """标签点击事件"""
+        if not self.current_import_result:
+            return
+        if idx < len(self.current_import_result.main_vars):
+            self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
+            self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
+            self._update_preview_for_selected_var()
+
+    def _on_label_double_clicked(self, idx):
+        """标签双击事件"""
+        if not self.current_import_result:
+            return
+        if idx < len(self.current_import_result.main_vars):
+            self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
+            self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
+            self._show_import_detail()
+
+    def _make_card(self, parent):
+        card = tk.Frame(parent, bg=self.colors['bg_card'], relief='flat')
+        return card
+
+    def _make_action_btn(self, parent, text, command, color, wide=False):
+        btn = tk.Label(parent, text=text, bg=color, fg=self.colors['text_primary'],
+                       font=('Segoe UI', 10, 'bold' if wide else 'normal'),
+                       padx=12 if wide else 10, pady=6, cursor='hand1')
+        btn.bind('<Button-1>', lambda e: command())
+        btn.bind('<Enter>', lambda e: btn.configure(bg=self._lighten_color(color, 10)))
+        btn.bind('<Leave>', lambda e: btn.configure(bg=color))
+        return btn
+
+    def _lighten_color(self, hex_color: str, amount: int) -> str:
+        try:
+            hex_color = hex_color.lstrip('#')
+            r = min(255, int(hex_color[0:2], 16) + amount)
+            g = min(255, int(hex_color[2:4], 16) + amount)
+            b = min(255, int(hex_color[4:6], 16) + amount)
+            return f'#{r:02x}{g:02x}{b:02x}'
+        except:
+            return hex_color
+
+    def _on_drop_enter(self):
+        self.drop_frame.configure(bg=self.colors['drop_zone_active'])
+        self.drop_label.configure(bg=self.colors['drop_zone_active'])
+
+    def _on_drop_leave(self):
+        self.drop_frame.configure(bg=self.colors['drop_zone'])
+        self.drop_label.configure(bg=self.colors['drop_zone'])
+
+    def _init_system(self):
+        # 清理上次遗留的临时目录
+        ZipExtractor.cleanup_all()
+
+        addon_dir = self.config.get('addon_packages_dir', '')
+        db_path = self.config.get('db_path', 'vargo.db')
+
+        if not addon_dir or not os.path.isdir(addon_dir):
+            self._open_config()
+            return
+
+        self._setup_database(db_path, addon_dir)
+
+        if self.scanner.is_database_empty():
+            self._scan_and_initialize()
+        else:
+            self._refresh_var_list()
+
+        self._update_title()
+
+        if getattr(self, 'config_created', False):
+            config_dir = os.path.dirname(self.config_path)
+            db_full_path = db_path if os.path.isabs(db_path) else os.path.join(config_dir, db_path)
+            info_msg = (f"配置文件和数据库文件位置:\n"
+                       f"配置: {self.config_path}\n"
+                       f"数据库: {db_full_path}\n\n"
+                       f"可在设置中修改路径")
+            messagebox.showinfo("文件位置", info_msg, parent=self.root)
+
+    def _close_database(self):
+        self.db = None
+        self.scanner = None
+        self.importer = None
+        self.remover = None
+
+    def _setup_database(self, db_path: str, addon_dir: str):
+        try:
+            zip_password = self.config.get('zip_password', '')
+            self.db = Database(db_path)
+            self.scanner = Scanner(self.db, addon_dir)
+            self.importer = Importer(self.db, addon_dir, zip_password)
+            self.remover = Remover(self.db, addon_dir)
+        except Exception as e:
+            messagebox.showerror("错误", f"数据库初始化失败: {e}", parent=self.root)
+
+    def _create_progress_dialog(self):
+        self.progress_window = Toplevel(self.root)
+        self.progress_window.title("初始化")
+        self.progress_window.geometry("450x220")
+        self.progress_window.resizable(False, False)
+        self.progress_window.transient(self.root)
+        self.progress_window.grab_set()
+        self.progress_window.configure(bg=self.colors['bg_card'])
+
+        # 窗口居中
+        self.progress_window.update_idletasks()
+        pw, ph = self.root.winfo_width(), self.root.winfo_height()
+        dw, dh = 450, 220
+        px, py = self.root.winfo_x(), self.root.winfo_y()
+        self.progress_window.geometry(f"{dw}x{dh}+{px + (pw - dw) // 2}+{py + (ph - dh) // 2}")
+
+        self.progress_window.columnconfigure(0, weight=1)
+        self.progress_window.rowconfigure(2, weight=1)
+
+        self.progress_title_label = tk.Label(self.progress_window, text="正在扫描 AddonPackages...",
+                                             font=('Segoe UI', 14, 'bold'), bg=self.colors['bg_card'],
+                                             fg=self.colors['text_primary'])
+        self.progress_title_label.grid(row=0, column=0, padx=20, pady=(25, 15))
+
+        progress_outline = tk.Frame(self.progress_window, bg=self.colors['bg_secondary'], relief='flat')
+        progress_outline.grid(row=1, column=0, padx=30, pady=10)
+
+        self.progress_canvas = tk.Canvas(progress_outline, width=390, height=25, bg=self.colors['bg_secondary'],
+                                         highlightthickness=0, relief='flat')
+        self.progress_canvas.pack(fill='both', expand=True)
+
+        self.progress_bar_id = self.progress_canvas.create_rectangle(0, 0, 0, 25, fill=self.colors['accent_blue'], outline='')
+        self.progress_text_id = self.progress_canvas.create_text(195, 12, text='0%', fill=self.colors['text_primary'],
+                                                                  font=('Segoe UI', 10, 'bold'))
+
+        self.progress_detail_label = tk.Label(self.progress_window, text="Preparing...",
+                                               font=('Segoe UI', 10), bg=self.colors['bg_card'],
+                                               fg=self.colors['text_secondary'])
+        self.progress_detail_label.grid(row=2, column=0, padx=20, pady=(5, 10))
+
+        btn_frame = tk.Frame(self.progress_window, bg=self.colors['bg_card'])
+        btn_frame.grid(row=3, column=0, pady=(0, 20))
+
+        cancel_btn = tk.Label(btn_frame, text="取消", bg=self.colors['accent_red'],
+                               fg=self.colors['text_primary'], font=('Segoe UI', 10, 'bold'),
+                               padx=20, pady=8, cursor='hand1')
+        cancel_btn.bind('<Button-1>', lambda e: self._cancel_scan())
+        cancel_btn.pack()
+
+        self.progress_window.protocol("WM_DELETE_WINDOW", self._cancel_scan)
+
+    def _update_scan_progress(self, progress: int, current: int, total: int, phase: str = "scanning"):
+        if not hasattr(self, 'progress_window'):
+            return
+
+        width = 390 * progress // 100
+        self.progress_canvas.coords(self.progress_bar_id, 0, 0, width, 25)
+        self.progress_canvas.itemconfig(self.progress_text_id, text=f'{progress}%')
+
+        if phase == "scanning":
+            self.progress_detail_label.config(text=f"已扫描: {current} / {total} 个 Var")
+        elif phase == "thumbs":
+            self.progress_detail_label.config(text=f"正在生成缩略图: {current} / {total}")
+
+    def _cancel_scan(self):
+        self.scan_cancelled = True
+        if hasattr(self, 'progress_window'):
+            self.progress_window.destroy()
+
+    def _scan_and_initialize(self):
+        self.is_scanning = True
+        self.scan_cancelled = False
+        self._create_progress_dialog()
+
+        def scan():
+            phase = "scanning"
+
+            def progress_callback(p, cur, tot):
+                if self.scan_cancelled:
+                    return False
+                self.root.after(0, lambda: self._update_scan_progress(p, cur, tot, phase))
+                return True
+
+            success, total, errors = self.scanner.scan_all(progress_callback=progress_callback)
+
+            if self.scan_cancelled:
+                self.root.after(0, lambda: self._on_scan_cancelled())
+                return
+
+            phase = "thumbs"
+            self.root.after(0, lambda: self.progress_title_label.config(text="正在生成缩略图..."))
+            self.scanner.generate_thumbnails(progress_callback=progress_callback)
+
+            if self.scan_cancelled:
+                self.root.after(0, lambda: self._on_scan_cancelled())
+                return
+
+            self.root.after(0, lambda: self._on_scan_complete(success, total, errors))
+
+        threading.Thread(target=scan, daemon=True).start()
+
+    def _on_scan_cancelled(self):
+        self.is_scanning = False
+        if hasattr(self, 'progress_window'):
+            self.progress_window.destroy()
+        messagebox.showinfo("已取消", "扫描已被取消，数据库未更新。", parent=self.root)
+        self.status_label.config(text="扫描已取消")
+
+    def _on_scan_complete(self, success: int, total: int, errors: List[str]):
+        self.is_scanning = False
+        if hasattr(self, 'progress_window'):
+            self.progress_window.destroy()
+
+        self.status_label.config(text=f"已加载 {success} / {total} 个 Var")
+        self._refresh_var_list()
+
+        if errors:
+            error_msg = f"扫描完成，但有 {len(errors)} 个文件解析失败:\n" + "\n".join(errors[:5])
+            if len(errors) > 5:
+                error_msg += f"\n... 还有 {len(errors) - 5} 个"
+            messagebox.showwarning("扫描警告", error_msg, parent=self.root)
+
+    def _update_title(self):
+        addon_dir = self.config.get('addon_packages_dir', '')
+        if addon_dir:
+            name = os.path.basename(addon_dir) or addon_dir
+            self.subtitle_label.config(text="小V怡情，大V伤身doge")
+
+    def on_config_changed(self, config: dict):
+        self.config = config
+        db_path = config.get('db_path', 'vargo.db')
+        addon_dir = config.get('addon_packages_dir', '')
+        self._setup_database(db_path, addon_dir)
+
+        if self.scanner.is_database_empty():
+            self._scan_and_initialize()
+        else:
+            self._refresh_var_list()
+
+        self._update_title()
+
+    def _open_config(self):
+        ConfigDialog(self.root, self.config_path, self.on_config_changed, self._reinit_and_scan)
+
+    def _show_help(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("使用说明 - vargo")
+        dialog.geometry("650x550")
+        dialog.resizable(True, True)
+        dialog.minsize(500, 400)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.configure(bg=self.colors['bg_primary'])
+
+        dialog.update_idletasks()
+        pw, ph = self.root.winfo_width(), self.root.winfo_height()
+        dw, dh = 650, 550
+        px, py = self.root.winfo_x(), self.root.winfo_y()
+        dialog.geometry(f"{dw}x{dh}+{px + (pw - dw) // 2}+{py + (ph - dh) // 2}")
+
+        header = tk.Frame(dialog, bg=self.colors['bg_primary'])
+        header.pack(fill='x', padx=20, pady=(20, 10))
+        tk.Label(header, text="vargo 使用说明", bg=self.colors['bg_primary'],
+                 fg=self.colors['text_primary'], font=('Segoe UI', 16, 'bold')).pack()
+
+        canvas = tk.Canvas(dialog, bg=self.colors['bg_primary'],
+                          highlightthickness=0, relief='flat')
+        scrollbar = tk.Scrollbar(dialog, orient='vertical', command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        scrollbar.pack(side='right', fill='y')
+        canvas.pack(side='left', fill='both', expand=True, padx=20)
+
+        content = tk.Frame(canvas, bg=self.colors['bg_primary'])
+        canvas.create_window((0, 0), window=content, anchor='nw')
+
+        content.bind('<Configure>', lambda e: canvas.configure(
+            scrollregion=canvas.bbox('all')))
+        canvas.bind('<MouseWheel>', lambda e: canvas.yview_scroll(
+            int(-1 * (e.delta / 120)), 'units'))
+
+        sections = [
+            ("概述",
+             "vargo 是 VaM (Virt-A-Mate) 游戏的 AddonPackages 管理工具，"
+             "用于扫描、导入、删除和管理 .var 文件，支持依赖追踪和批次关联。"),
+            ("⚙ 首先：配置设置",
+             "使用前请务必先点击左上角「⚙ 设置」完成配置！\n"
+             "  • AddonPackages 目录：你的 VaM 游戏 var 包所在目录（必填）\n"
+             "  • 数据库路径：首次使用自动生成（默认 vargo.db），无需手动配置\n"
+             "  • 解压密码：用于解压加密 .zip 压缩包的密码\n"
+             "  • 游戏路径：VaM.exe 路径，用于「启动游戏」按钮\n"
+             "  • 资料库目录：其他 AddonPackages 目录，用于从中导入 var\n"
+             "  • 基于AddonPackages初始化数据库：清空现有数据，重新扫描目录"),
+            ("📥 导入 Var",
+             "支持多种导入方式：\n"
+             "  • 拖拽文件夹或 .var/.zip 文件到右侧导入区域\n"
+             "  • 点击导入区域，选择文件或文件夹\n"
+             "  • 点击「从资料库导入」按钮，从其他 AddonPackages 目录导入\n"
+             "  • 拖拽加密 .zip 压缩包（需在设置中配置解压密码）\n\n"
+             "导入时会分析所有依赖（dependency），并提示哪些依赖已存在、哪些需要新增。"
+             "如果有多个主 var（场景），可以通过标签页切换选择要导入的项目。"),
+            ("🔍 搜索与筛选",
+             "  • 搜索框：支持按名称、创建者、包名关键字搜索\n"
+             "  • 类型筛选：点击类型按钮（场景/服装/头发/变形/插件/贴图/资产/姿势/其他）过滤 var 列表\n"
+             "  • 两个功能可组合使用"),
+            ("📦 Var 列表",
+             "左侧显示所有已安装的 var，按场景优先 + 导入时间排序。"
+             "每个 var 显示缩略图、名称、创建者、类型标签、文件大小和导入日期。\n"
+             "  • 单击选中 var，右侧显示详情\n"
+             "  • 双击查看依赖关系\n"
+             "  • 刷新按钮重新从数据库加载列表"),
+            ("📄 Var 详情",
+             "选中 var 后右侧详情面板显示：\n"
+             "  • 缩略图预览（优先显示场景封面图）\n"
+             "  • 名称、创建者、包名、文件大小、修改时间、导入时间\n"
+             "  • 依赖列表（该 var 声明依赖的其他 var）\n"
+             "  • 增量依赖（导入时实际新增的依赖）\n"
+             "  • 资料包批次信息（可溯源删除整个批次）"),
+            ("🗑 删除 Var",
+             "选中 var 后点击「删除」按钮：\n"
+             "  • 系统会递归分析所有传递依赖\n"
+             "  • 被其他 var 依赖的 var 受级联保护，不会被删除\n"
+             "  • 不可删除的 var 会显示依赖者列表，可点击跳转查看\n"
+             "  • 溯源删除：撤销某次资料包导入操作，批次内部依赖互不保护"),
+            ("📋 类型分类",
+             "场景 (scene) —— 包含 saves/scene/ 的 var，即场景或人物\n"
+             "服装 (clothing) —— 服装配件\n"
+             "头发 (hair) —— 发型配件\n"
+             "变形 (morph) —— 变形数据\n"
+             "插件 (plugin) —— 插件/脚本\n"
+             "贴图 (texture) —— 贴图/皮肤/化妆\n"
+             "资产 (asset) —— 资产/道具/环境\n"
+             "姿势 (pose) —— 姿势预设\n"
+             "其他 (unknown) —— 无法自动分类"),
+        ]
+
+        for title, body in sections:
+            section_frame = tk.Frame(content, bg=self.colors['bg_primary'])
+            section_frame.pack(fill='x', pady=(0, 12))
+
+            tk.Label(section_frame, text=title, bg=self.colors['bg_primary'],
+                     fg=self.colors['accent_blue'], font=('Segoe UI', 11, 'bold'),
+                     anchor='w', justify='left').pack(anchor='w')
+
+            body_label = tk.Label(section_frame, text=body, bg=self.colors['bg_primary'],
+                                 fg=self.colors['text_secondary'], font=('Segoe UI', 10),
+                                 anchor='w', justify='left', wraplength=580)
+            body_label.pack(anchor='w', padx=(0, 10), pady=(2, 0))
+
+        btn_frame = tk.Frame(dialog, bg=self.colors['bg_primary'])
+        btn_frame.pack(pady=(10, 20))
+        close_btn = tk.Label(btn_frame, text="关闭", bg=self.colors['accent_blue'],
+                            fg=self.colors['text_primary'], font=('Segoe UI', 10, 'bold'),
+                            padx=20, pady=8, cursor='hand1')
+        close_btn.bind('<Button-1>', lambda e: dialog.destroy())
+        close_btn.bind('<Enter>', lambda e: close_btn.configure(bg=self._lighten_color(self.colors['accent_blue'], 20)))
+        close_btn.bind('<Leave>', lambda e: close_btn.configure(bg=self.colors['accent_blue']))
+        close_btn.pack()
+
+    def _open_library_import(self):
+        library_dirs = self.config.get('library_dirs', [])
+        if not library_dirs or not any(os.path.isdir(d) for d in library_dirs):
+            messagebox.showwarning("提示",
+                "请先在设置中配置资料库目录（其他 AddonPackages 目录）",
+                parent=self.root)
+            return
+        if not self.db or not self.importer:
+            messagebox.showwarning("警告", "请先在设置中配置 AddonPackages 目录", parent=self.root)
+            return
+        show_library_dialog(
+            self.root, self.db, self.importer, self.config,
+            on_complete=self._refresh_var_list
+        )
+
+    def _open_addon_dir(self):
+        addon_dir = self.config.get('addon_packages_dir', '')
+        if addon_dir and os.path.isdir(addon_dir):
+            os.startfile(addon_dir)
+        else:
+            messagebox.showwarning("警告", "请先在设置中配置 AddonPackages 目录", parent=self.root)
+
+    def _launch_game(self):
+        game_exe = self.config.get('game_exe', '')
+        if not game_exe:
+            messagebox.showwarning("警告", "请先在设置中配置游戏路径", parent=self.root)
+            return
+        if not os.path.exists(game_exe):
+            messagebox.showerror("错误", f"游戏路径不存在:\n{game_exe}", parent=self.root)
+            return
+        logger.info(f"启动游戏: {game_exe}")
+        os.startfile(game_exe)
+
+    def _reinit_and_scan(self, config: dict = None):
+        if config:
+            self.config = config
+
+        addon_dir = self.config.get('addon_packages_dir', '')
+        db_path = self.config.get('db_path', 'vargo.db')
+
+        # 清空数据库所有数据（比删除文件更可靠，避免Windows文件锁问题）
+        if self.db:
+            self.db.clear_all()
+        else:
+            self._setup_database(db_path, addon_dir)
+
+        self.is_scanning = True
+        self.scan_cancelled = False
+        self._create_progress_dialog()
+
+        def scan():
+            phase = "scanning"
+
+            def progress_callback(p, cur, tot):
+                if self.scan_cancelled:
+                    return False
+                self.root.after(0, lambda: self._update_scan_progress(p, cur, tot, phase))
+                return True
+
+            success, total, errors = self.scanner.scan_all(progress_callback=progress_callback)
+
+            if self.scan_cancelled:
+                self.root.after(0, lambda: self._on_scan_cancelled())
+                return
+
+            phase = "thumbs"
+            self.root.after(0, lambda: self.progress_title_label.config(text="正在生成缩略图..."))
+            self.scanner.generate_thumbnails(progress_callback=progress_callback)
+
+            if self.scan_cancelled:
+                self.root.after(0, lambda: self._on_scan_cancelled())
+                return
+
+            self.root.after(0, lambda: self._on_scan_complete(success, total, errors))
+
+        threading.Thread(target=scan, daemon=True).start()
+
+    def _on_drop(self, event):
+        if HAS_DND:
+            self._on_drop_enter()
+            data = event.data
+            if isinstance(data, str):
+                paths = self.root.tk.splitlist(data)
+                if paths:
+                    path = paths[0]
+                    logger.debug(f"拖拽路径: {path}")
+                    if path.endswith('.zip') and os.path.isfile(path):
+                        self._import_zip(path)
+                    elif os.path.isdir(path):
+                        self._analyze_import(path)
+                    elif path.endswith('.var') and os.path.isfile(path):
+                        self._analyze_single_var(path)
+
+    def _on_drop_click(self, event):
+        if not getattr(self, 'drop_enabled', True):
+            return
+        path = filedialog.askopenfilename(
+            title="选择要导入的文件或文件夹",
+            filetypes=[("Var/Zip Files", "*.var;*.zip"), ("Var Files", "*.var"), ("Zip Files", "*.zip"), ("All Files", "*.*")]
+        )
+        if path:
+            logger.debug(f"选择路径: {path}")
+            if path.endswith('.zip') and os.path.isfile(path):
+                self._import_zip(path)
+            elif os.path.isdir(path):
+                self._analyze_import(path)
+            elif path.endswith('.var'):
+                self._analyze_single_var(path)
+
+    def _import_zip(self, zip_path: str):
+        """导入ZIP压缩包"""
+        if not self.importer:
+            messagebox.showwarning("警告", "请先在设置中配置 AddonPackages 目录", parent=self.root)
+            return
+
+        zip_password = self.config.get('zip_password', '')
+        logger.info(f"准备解压ZIP: {zip_path}, 密码: {'已设置' if zip_password else '无'}")
+
+        # 禁用拖放区域防止重复点击
+        self.drop_enabled = False
+        self.drop_frame.configure(bg='#404040')
+        self.drop_label.configure(fg='#808080')
+
+        # 显示解压进度
+        self._show_extract_progress(True, "正在解压ZIP...")
+
+        def do_extract():
+            extractor = ZipExtractor(zip_password)
+            success, error, temp_dir = extractor.extract(zip_path, zip_password)
+
+            if success:
+                logger.info(f"ZIP解压成功: {temp_dir}")
+                self.root.after(0, lambda: self._on_zip_extracted(zip_path, temp_dir))
+            else:
+                logger.error(f"ZIP解压失败: {error}")
+                self.root.after(0, lambda: self._on_zip_failed(error))
+
+        threading.Thread(target=do_extract, daemon=True).start()
+
+    def _show_extract_progress(self, show: bool, message: str = ""):
+        """在拖放区域显示/隐藏解压进度"""
+        if show:
+            self.drop_label.config(text=message, fg=self.colors['accent_blue'])
+        else:
+            self.drop_label.config(
+                text="拖拽文件夹或 .var 文件到此处\n或点击选择文件/文件夹",
+                fg=self.colors['text_secondary']
+            )
+
+    def _on_zip_extracted(self, zip_path: str, temp_dir: str):
+        """ZIP解压成功后，分析并导入内容"""
+        self._show_extract_progress(False)
+        self.status_label.config(text="解压完成，正在分析...")
+        self.current_import_dir = temp_dir
+
+        def analyze():
+            result = self.importer.analyze_import(temp_dir)
+            result.source_name = os.path.basename(zip_path)
+            result.source_type = 'zip'
+            result._temp_dir = temp_dir
+            result._zip_path = zip_path
+            self.root.after(0, lambda: self._show_import_preview(result))
+
+        threading.Thread(target=analyze, daemon=True).start()
+
+    def _on_zip_failed(self, error: str):
+        self._show_extract_progress(False)
+        self.status_label.config(text="")
+        self.drop_enabled = True
+        self.drop_frame.configure(bg=self.colors['drop_zone'])
+        self.drop_label.configure(fg=self.colors['text_secondary'])
+        messagebox.showerror("解压失败", f"无法解压ZIP文件:\n{error}", parent=self.root)
+
+    def _analyze_import(self, import_dir: str):
+        if not self.importer:
+            messagebox.showwarning("警告", "请先在设置中配置 AddonPackages 目录", parent=self.root)
+            return
+
+        self.status_label.config(text="正在分析...")
+        self.current_import_dir = import_dir
+
+        def analyze():
+            result = self.importer.analyze_import(import_dir)
+            result.source_name = os.path.basename(import_dir)
+            result.source_type = 'folder'
+            self.root.after(0, lambda: self._show_import_preview(result))
+
+        threading.Thread(target=analyze, daemon=True).start()
+
+    def _analyze_single_var(self, var_path: str):
+        if not self.importer:
+            messagebox.showwarning("警告", "请先在设置中配置 AddonPackages 目录", parent=self.root)
+            return
+
+        self.status_label.config(text="正在分析...")
+        self.current_import_dir = var_path
+
+        def analyze():
+            result = self.importer.analyze_single_var(var_path)
+            result.source_name = os.path.basename(var_path)
+            result.source_type = 'var'
+            self.root.after(0, lambda: self._show_import_preview(result))
+
+        threading.Thread(target=analyze, daemon=True).start()
+
+    def _show_import_preview(self, result: ImportResult):
+        self.status_label.config(text="")
+
+        if not result.success:
+            messagebox.showerror("分析失败", result.error_message, parent=self.root)
+            return
+
+        self.current_import_result = result
+        self.import_preview_frame.pack(fill='x', padx=15, pady=(0, 10))
+        self.import_btn.config(state='normal')
+
+        # 无论只有一个还是多个主var，都显示选中var的详情（第一个）
+        self.root.after(100, self._show_import_detail)
+        for label in self.selector_labels:
+            label.destroy()
+        self.selector_labels.clear()
+        self.selector_var_indices.clear()
+
+        # 创建新的彩色标签
+        for idx, var in enumerate(result.main_vars):
+            is_exists = self.db and self.db.get_var(var.name)
+            project_label = f"[{var.project_name}] " if var.project_name else ""
+
+            frame = tk.Frame(self.selector_frame, bg=self.colors['bg_secondary'])
+            frame.pack(fill='x', pady=0)
+
+            # 收集所有子控件用于悬停效果
+            children = []
+
+            # 项目名标签（如果存在）
+            if project_label:
+                proj_lbl = tk.Label(frame, text=project_label, bg=self.colors['bg_secondary'],
+                                    fg=self.colors['accent_orange'], font=('Segoe UI', 10))
+                proj_lbl.pack(side='left')
+                children.append(proj_lbl)
+                proj_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
+
+            # 主var名标签
+            var_lbl = tk.Label(frame, text=f"{var.name}", bg=self.colors['bg_secondary'],
+                               fg=self.colors['text_primary'], font=('Segoe UI', 10))
+            var_lbl.pack(side='left')
+            children.append(var_lbl)
+            var_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
+
+            # 创建者标签
+            creator_lbl = tk.Label(frame, text=f" ({var.creator})", bg=self.colors['bg_secondary'],
+                                  fg=self.colors['text_secondary'], font=('Segoe UI', 10))
+            creator_lbl.pack(side='left')
+            children.append(creator_lbl)
+            creator_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
+
+            # EXISTS标签（红色）
+            if is_exists:
+                exists_lbl = tk.Label(frame, text=" [EXISTS]", bg=self.colors['bg_secondary'],
+                                     fg=self.colors['accent_red'], font=('Segoe UI', 10, 'bold'))
+                exists_lbl.pack(side='left')
+                children.append(exists_lbl)
+                exists_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
+
+                # 删除按钮
+                def make_delete_handler(v=var, p=result.main_var_paths[idx]):
+                    return lambda e: self._on_delete_import_var(v, p)
+                del_btn = tk.Label(frame, text="删除", bg=self.colors['bg_secondary'],
+                                   fg=self.colors['accent_red'], font=('Segoe UI', 9), cursor='hand1')
+                del_btn.pack(side='right', padx=(5, 10))
+                children.append(del_btn)
+                del_btn.bind('<Button-1>', make_delete_handler())
+
+            # 悬停效果 - 整行动态高亮
+            def on_enter(e, f=frame, c=children):
+                f.configure(bg=self.colors['bg_card_hover'])
+                for child in c:
+                    child.configure(bg=self.colors['bg_card_hover'])
+            def on_leave(e, f=frame, c=children):
+                f.configure(bg=self.colors['bg_secondary'])
+                for child in c:
+                    child.configure(bg=self.colors['bg_secondary'])
+
+            frame.bind('<Enter>', on_enter)
+            frame.bind('<Leave>', on_leave)
+            frame.bind('<Button-1>', lambda e, i=idx: self._on_label_clicked(i))
+            frame.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
+
+            self.selector_labels.append(frame)
+            self.selector_var_indices[id(frame)] = idx
+
+        self._update_selector_height()
+
+        if len(result.main_vars) > 1:
+            self.var_selector_frame.pack(fill='x', padx=15, pady=(0, 10))
+        else:
+            self.var_selector_frame.pack_forget()
+
+        self._update_preview_for_selected_var()
+
+    def _on_var_selector_changed(self, event):
+        if not self.current_import_result:
+            return
+
+        selection = self.var_selector.curselection()
+        if selection:
+            idx = selection[0]
+            if idx < len(self.current_import_result.main_vars):
+                self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
+                self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
+                self._update_preview_for_selected_var()
+
+    def _on_var_selector_double_click(self):
+        """双击主Var列表项，显示详情"""
+        if not self.current_import_result:
+            return
+
+        selection = self.var_selector.curselection()
+        if selection:
+            idx = selection[0]
+            if idx < len(self.current_import_result.main_vars):
+                self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
+                self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
+                self._show_import_detail()
+
+    def _update_preview_for_selected_var(self):
+        if not self.current_import_result:
+            return
+
+        result = self.current_import_result
+        main_var = result.selected_main_var
+
+        preview_lines = []
+        # 来源文件名
+        if result.source_name:
+            preview_lines.append(f"Source: {result.source_name}")
+        main_vt = result.var_types.get(main_var.name)
+        type_label_str = f"[{main_vt.value}]" if main_vt else ""
+        preview_lines.append(f"Main Var: {type_label_str} {main_var.name}")
+        if result.main_var_exists:
+            preview_lines.append("⚠️ 主Var已存在，将只导入新依赖")
+        preview_lines.append(f"Creator: {main_var.creator}")
+        preview_lines.append(f"Package: {main_var.package_name}")
+        preview_lines.append("")
+
+        var_deps = []
+        for dep in result.all_dependencies:
+            for main_v in result.main_vars:
+                if dep.name in main_v.dependencies:
+                    var_deps.append((dep, main_v.name))
+                    break
+
+        preview_lines.append(f"All Dependencies ({len(result.all_dependencies)}):")
+        for dep in result.all_dependencies:
+            vt = result.var_types.get(dep.name)
+            type_tag = f"[{vt.value}]" if vt else ""
+            preview_lines.append(f"  {type_tag} {dep.name}")
+
+        if result.existing_deps:
+            preview_lines.append("")
+            preview_lines.append(f"Already Exists ({len(result.existing_deps)} - will skip):")
+            for dep in result.existing_deps:
+                preview_lines.append(f"  - {dep}")
+
+        if result.incremental_deps:
+            preview_lines.append("")
+            preview_lines.append(f"New Dependencies ({len(result.incremental_deps)}):")
+            for dep in result.incremental_deps:
+                vt = result.var_types.get(dep.name)
+                type_tag = f"[{vt.value}]" if vt else ""
+                preview_lines.append(f"  + {type_tag} {dep.name}")
+
+        self.preview_text.config(state='normal')
+        self.preview_text.delete('1.0', 'end')
+        for line in preview_lines:
+            if '⚠️' in line:
+                self.preview_text.insert('end', line + '\n', 'warning')
+            else:
+                self.preview_text.insert('end', line + '\n')
+        self.preview_text.tag_config('warning', foreground=self.colors['accent_orange'])
+        self.preview_text.config(state='disabled')
+
+    def _show_import_detail(self):
+        if not self.current_import_result:
+            return
+
+        result = self.current_import_result
+        main_var = result.selected_main_var
+
+        var_info = {
+            'name': main_var.name,
+            'creator': main_var.creator,
+            'package_name': main_var.package_name,
+            'dependencies': [d.name for d in result.all_dependencies],
+            'file_size': getattr(main_var, 'file_size', 0) or 0,
+            'modified_at': getattr(main_var, 'modified_at', None)
+        }
+
+        import_record = {
+            'timestamp': None,
+            'incremental_deps': [d.name for d in result.incremental_deps]
+        }
+
+        var_file_path = result.selected_main_var_path
+
+        self.detail_panel.show(var_info, import_record, var_file_path=var_file_path)
+
+        # 确保窗口足够高以显示详情图片
+        self.root.update_idletasks()
+        # 计算详情面板需要的最小高度（缩略图200px + 信息区 + padding）
+        detail_min_height = 280
+        # 计算当前右侧容器可用高度
+        right_container = self.root.nametowidget(self.root.winfo_children()[1])
+        avail_h = right_container.winfo_height()
+        # 获取导入区域高度
+        import_h = 0
+        for child in right_container.winfo_children():
+            if isinstance(child, tk.Frame) and hasattr(child, 'winfo_ismapped') and child.winfo_ismapped():
+                import_h = child.winfo_height()
+                break
+        # 所需窗口高度 = header(60) + max(导入区, 详情区) + padding
+        needed_h = 60 + max(import_h, detail_min_height) + 50
+        geom = self.root.geometry()
+        # geometry可能是 "WxH+X+Y" 格式
+        geom_parts = geom.split('+')
+        wh = geom_parts[0].split('x')
+        w = int(wh[0])
+        h = int(wh[1])
+        if h < needed_h:
+            self.root.geometry(f"{w}x{needed_h}")
+
+    def _format_file_size(self, size_bytes: int) -> str:
+        if not size_bytes:
+            return '0 B'
+        for unit in ['B', 'KB', 'MB', 'GB']:
+            if size_bytes < 1024:
+                return f"{size_bytes:.2f} {unit}"
+            size_bytes /= 1024
+        return f"{size_bytes:.2f} TB"
+
+    def _execute_import(self):
+        if not self.current_import_result:
+            return
+
+        result = self.current_import_result
+        import_dir = self.current_import_dir
+        temp_dir = getattr(result, '_temp_dir', None)
+
+        logger.info(f"导入: 主var={result.selected_main_var.name}, 已存在={result.main_var_exists}, 目录={import_dir}")
+
+        self.import_btn.config(state='disabled')
+        self.status_label.config(text="Importing...")
+
+        def do_import():
+            success, msg = self.importer.execute_import(import_dir, result)
+            self.root.after(0, lambda: self._on_import_complete(success, msg))
+
+        threading.Thread(target=do_import, daemon=True).start()
+
+    def _on_import_complete(self, success: bool, msg: str):
+        self.status_label.config(text="")
+        self.drop_enabled = True
+        self.drop_frame.configure(bg=self.colors['drop_zone'])
+        self.drop_label.configure(fg=self.colors['text_secondary'])
+
+        if success:
+            if "已存在" in msg or "存在" in msg:
+                messagebox.showwarning("提示", msg, parent=self.root)
+            else:
+                messagebox.showinfo("成功", msg, parent=self.root)
+            # 刷新列表但保留导入预览，方便继续导入其他项目
+            self._refresh_var_list()
+            # 重新分析当前目录，更新已导入状态
+            if self.current_import_dir:
+                self._analyze_import(self.current_import_dir)
+        else:
+            messagebox.showerror("失败", msg, parent=self.root)
+            self.import_btn.config(state='normal')
+
+    def _on_delete_import_var(self, var, var_path):
+        """删除导入预览中已存在的var"""
+        var_name = var.name
+        if not messagebox.askyesno("确认删除", f"确定要删除已存在的 {var_name} 吗？\n\n注意：这将同时删除其所有依赖项（除非被其他var引用）。", parent=self.root):
+            return
+
+        # 获取删除计划
+        plan = self.remover.analyze_deletion(var_name) if self.remover else None
+        if not plan:
+            messagebox.showerror("错误", "无法获取删除计划", parent=self.root)
+            return
+
+        # 显示删除预览
+        msg = f"将删除:\n- {var_name}"
+        if plan.deletable_deps:
+            msg += f"\n- 依赖: {', '.join(plan.deletable_deps[:5])}"
+            if len(plan.deletable_deps) > 5:
+                msg += f"\n  ... 共 {len(plan.deletable_deps)} 个依赖"
+        if plan.protected_deps:
+            msg += f"\n\n保留（被其他var引用）:\n- {', '.join(plan.protected_deps[:5])}"
+            if len(plan.protected_deps) > 5:
+                msg += f"\n  ... 共 {len(plan.protected_deps)} 个依赖"
+
+        if not messagebox.askyesno("确认删除", msg, parent=self.root):
+            return
+
+        # 执行删除
+        success, msg_text = self.remover.execute_deletion(var_name, plan) if self.remover else (False, "Remover未初始化")
+        if success:
+            messagebox.showinfo("删除完成", msg_text, parent=self.root)
+            self._refresh_var_list()
+            # 从导入预览中移除该var（如果还在列表中）
+            if self.current_import_result and var_name in [v.name for v in self.current_import_result.main_vars]:
+                if self.current_import_dir:
+                    self._analyze_import(self.current_import_dir)
+        else:
+            messagebox.showerror("删除失败", msg_text, parent=self.root)
+
+    def _cancel_import(self):
+        # 清理temp目录（如果是从ZIP解压的）
+        if self.current_import_result and hasattr(self.current_import_result, '_temp_dir'):
+            try:
+                import shutil
+                temp_dir = self.current_import_result._temp_dir
+                if os.path.exists(temp_dir):
+                    shutil.rmtree(temp_dir)
+                    logger.debug(f"已清理临时目录: {temp_dir}")
+            except Exception as e:
+                logger.warning(f"清理临时目录失败: {e}")
+
+        self.import_preview_frame.pack_forget()
+        self.var_selector_frame.pack_forget()
+        self.import_btn.config(state='disabled')
+        self.current_import_result = None
+        self.current_import_dir = None
+        self.drop_enabled = True
+        self.drop_frame.configure(bg=self.colors['drop_zone'])
+        self.drop_label.configure(fg=self.colors['text_secondary'])
+        self.detail_panel.clear()
+
+    def _refresh_var_list(self):
+        if not self.db or not self.scanner:
+            return
+
+        self.var_canvas.clear()
+        vars = self.db.get_all_vars()
+
+        # 按类型排序：SCENE类型优先，然后按时间
+        vars.sort(key=lambda v: (
+            not (v.var_type and v.var_type.value == 'scene'),
+            -(v.installed_at.timestamp() if v.installed_at else 0)
+        ))
+
+        for var in vars:
+            thumb_path = self.scanner.get_thumbnail_path(var.name)
+            size_str = self._format_file_size(var.file_size) if var.file_size else 'N/A'
+            if var.installed_at:
+                date_str = var.installed_at.strftime('%Y-%m-%d')
+            else:
+                date_str = 'N/A'
+            info_text = f"{size_str} | {date_str}"
+            var_type_val = var.var_type.value if var.var_type else 'unknown'
+            self.var_canvas.add_item(
+                var_name=var.name,
+                creator=var.creator,
+                package_name=var.package_name,
+                thumb_path=thumb_path,
+                data=var,
+                info_text=info_text,
+                var_type=var_type_val,
+                has_image=var.has_image,
+            )
+
+        self.var_canvas.render()
+
+        # 显示类型统计
+        main_count = sum(1 for v in vars if v.var_type and v.var_type.value == 'scene')
+        acc_count = len(vars) - main_count
+        self.list_stats_label.config(text=f"场景 {main_count} | 配件 {acc_count}")
+
+        self.status_label.config(text=f"共 {len(vars)} 个 Var")
+
+    def _on_var_selected(self, item: dict):
+        if not item or not self.db:
+            return
+
+        var_name = item['name']
+        var_info = self.remover.get_var_info(var_name) if self.remover else None
+        import_record = self.db.get_import_record(var_name)
+
+        if var_info:
+            thumb_path = self.scanner.get_thumbnail_path(var_name) if self.scanner else None
+            var_file_path = var_info.get('file_path')
+
+            # 查询批次信息
+            batch_id = None
+            batch_var_count = 0
+            batches = self.db.get_batches_for_var(var_name)
+            if batches:
+                latest_batch = batches[0]
+                batch_id = latest_batch.get('batch_id')
+                if batch_id:
+                    batch_vars = self.db.get_batch_vars(batch_id)
+                    batch_var_count = sum(1 for r in batch_vars if r.get('exists_in_db'))
+
+            self.detail_panel.show(var_info,
+                                   {'timestamp': import_record.timestamp if import_record else None,
+                                    'incremental_deps': import_record.incremental_deps if import_record else []},
+                                   thumb_path, var_file_path,
+                                   batch_id=batch_id, batch_var_count=batch_var_count)
+
+    def _on_var_double_click(self, item: dict):
+        if not item:
+            return
+        var_name = item['name']
+
+        if self.remover:
+            info = self.remover.get_var_info(var_name)
+            if info:
+                deps_str = '\n'.join([f"  - {d}" for d in info.get('dependencies', [])])
+                msg = f"名称: {info['name']}\n创建者: {info['creator']}\n\n依赖 ({len(info['dependencies'])}):\n{deps_str}"
+                messagebox.showinfo(var_name, msg, parent=self.root)
+
+    def _on_search(self):
+        keyword = self.search_entry.get().strip()
+        self.var_canvas.filter(keyword)
+
+    def _clear_search(self):
+        self.search_entry.delete(0, 'end')
+        self.var_canvas.filter('')
+
+    def _on_type_filter(self, type_val: str):
+        """点击类型筛选按钮"""
+        self._active_type = type_val
+        # 更新按钮样式
+        for tv, btn in self._type_btns.items():
+            if tv == type_val:
+                btn.configure(bg=self.colors['accent_blue'], fg='#ffffff')
+            else:
+                btn.configure(bg=self.colors['bg_secondary'], fg=self.colors['text_secondary'])
+        self.var_canvas.filter_by_type(type_val)
+
+    def _delete_selected(self):
+        selected_item = self.var_canvas.get_selected()
+        if not selected_item:
+            messagebox.showwarning("警告", "请先选择要删除的 Var", parent=self.root)
+            return
+
+        var_name = selected_item['name']
+        var_data = selected_item.get('data')
+        var_size = var_data.file_size if var_data and hasattr(var_data, 'file_size') else 0
+        size_str = self._format_file_size(var_size) if var_size else 'N/A'
+
+        plan = self.remover.analyze_deletion(var_name) if self.remover else None
+
+        if not plan:
+            if messagebox.askyesno("确认", f"未找到 {var_name} 的导入记录，但会删除该 Var 文件。\n文件大小: {size_str}\n\n确定要删除吗？", parent=self.root):
+                self._delete_var_directly(var_name)
+            return
+
+        # 获取详细信息（含模糊匹配的反向依赖）
+        var_info = self.remover.get_var_detailed_info(var_name)
+
+        # 检查是否有外部依赖者 — 有则直接禁止删除，提供跳转列表
+        dependents = var_info.get('dependents', [])
+        if dependents:
+            dep_names = [d.get('name', '?') for d in dependents if d.get('exists')]
+            if len(dep_names) == 1:
+                # 只有一个依赖者，直接问是否跳转
+                want_goto = messagebox.askyesno(
+                    "无法删除",
+                    f"【{var_name}】被【{dep_names[0]}】依赖，不能删除。\n\n"
+                    f"是否跳转到列表中查看？",
+                    parent=self.root
+                )
+                if want_goto:
+                    self._navigate_to_var(dep_names[0])
+            else:
+                # 多个依赖者，弹出列表供选择
+                self._show_dependent_list_dialog(var_name, dep_names)
+            return
+
+        def on_confirm():
+            success, msg_text = self.remover.execute_deletion(plan.main_var, plan)
+            if success:
+                messagebox.showinfo("成功", msg_text, parent=self.root)
+                self._refresh_var_list()
+                self.detail_panel.clear()
+            else:
+                messagebox.showerror("失败", msg_text, parent=self.root)
+
+        # 显示自定义删除确认对话框
+        dialog = DeleteConfirmDialog(
+            self.root,
+            var_name=var_name,
+            var_info=var_info,
+            deletable_deps=plan.deletable_deps,
+            protected_deps=plan.protected_deps,
+            protected_with_dependents=plan.protected_deps_with_dependents,
+            on_confirm=on_confirm,
+            batch_id=plan.batch_id,
+            batch_vars=plan.batch_vars,
+        )
+        dialog.show()
+
+    def _navigate_to_var(self, var_name: str):
+        """在列表中定位到指定 var"""
+        # 清除搜索筛选
+        self.search_entry.delete(0, 'end')
+        self.var_canvas.filter('')
+        # 找到目标 var 在列表中的索引
+        for i, item in enumerate(self.var_canvas.filtered_items):
+            if item['name'] == var_name:
+                self.var_canvas.set_selection(i)
+                # 触发选择事件更新详情面板
+                self._on_var_selected(item)
+                return
+        # 如果过滤列表里没有（可能被类型筛选了），先重置类型筛选
+        if self._active_type:
+            self._on_type_filter('')
+            for i, item in enumerate(self.var_canvas.filtered_items):
+                if item['name'] == var_name:
+                    self.var_canvas.set_selection(i)
+                    self._on_var_selected(item)
+                    return
+        messagebox.showinfo("提示", f"在列表中未找到 {var_name}\n可能在搜索过滤中被隐藏了。", parent=self.root)
+
+    def _show_dependent_list_dialog(self, var_name: str, dep_names: list):
+        """弹出依赖者列表，用户点击即可跳转"""
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"依赖 {var_name} 的 Var")
+        dialog.geometry("500x350")
+        dialog.resizable(True, True)
+        dialog.minsize(350, 200)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.configure(bg=self.colors['bg_primary'])
+
+        # 居中
+        dialog.update_idletasks()
+        pw, ph = self.root.winfo_width(), self.root.winfo_height()
+        dw, dh = 500, 350
+        px, py = self.root.winfo_x(), self.root.winfo_y()
+        dialog.geometry(f"{dw}x{dh}+{px + (pw - dw) // 2}+{py + (ph - dh) // 2}")
+
+        # 标题
+        header = tk.Frame(dialog, bg=self.colors['bg_primary'])
+        header.pack(fill='x', padx=15, pady=(15, 10))
+        tk.Label(header, text=f"【{var_name}】被以下 {len(dep_names)} 个 Var 依赖，无法删除",
+                 bg=self.colors['bg_primary'], fg=self.colors['accent_red'],
+                 font=('Segoe UI', 10, 'bold'), wraplength=460, justify='left').pack()
+        tk.Label(header, text="点击可跳转查看",
+                 bg=self.colors['bg_primary'], fg=self.colors['text_secondary'],
+                 font=('Segoe UI', 9)).pack(anchor='w', pady=(2, 0))
+
+        # 可滚动列表
+        list_frame = tk.Frame(dialog, bg=self.colors['bg_secondary'])
+        list_frame.pack(fill='both', expand=True, padx=15, pady=(0, 10))
+
+        canvas = tk.Canvas(list_frame, bg=self.colors['bg_secondary'],
+                           highlightthickness=0, relief='flat')
+        scrollbar = tk.Scrollbar(list_frame, orient='vertical', command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        scrollbar.pack(side='right', fill='y')
+        canvas.pack(side='left', fill='both', expand=True)
+
+        container = tk.Frame(canvas, bg=self.colors['bg_secondary'])
+        canvas.create_window((0, 0), window=container, anchor='nw')
+
+        container.bind('<Configure>', lambda e: canvas.configure(
+            scrollregion=canvas.bbox('all')))
+        canvas.bind('<MouseWheel>', lambda e: canvas.yview_scroll(
+            int(-1 * (e.delta / 120)), 'units'))
+
+        def make_row(name):
+            row = tk.Frame(container, bg=self.colors['bg_card'])
+            row.pack(fill='x', pady=1)
+
+            # 获取类型标签
+            var_data = self.db.get_var(name) if self.db else None
+            type_label = ''
+            if var_data and var_data.var_type:
+                from models import VarType
+                type_label = VarType.label(var_data.var_type)
+
+            name_color = self.colors['accent_blue'] if type_label else self.colors['text_primary']
+            lbl = tk.Label(row, text=f"[{type_label}] {name}" if type_label else name,
+                           bg=self.colors['bg_card'], fg=name_color,
+                           font=('Segoe UI', 10), anchor='w', padx=12, pady=8)
+            lbl.pack(fill='x')
+
+            # 悬停效果
+            row.bind('<Enter>', lambda e, r=row, l=lbl: (
+                r.configure(bg=self.colors['selected_hover']),
+                l.configure(bg=self.colors['selected_hover'])))
+            row.bind('<Leave>', lambda e, r=row, l=lbl: (
+                r.configure(bg=self.colors['bg_card']),
+                l.configure(bg=self.colors['bg_card'])))
+            row.bind('<Button-1>', lambda e, n=name:
+                self._navigate_to_var(n))
+            lbl.bind('<Button-1>', lambda e, n=name:
+                self._navigate_to_var(n))
+            row.bind('<Double-Button-1>', lambda e, n=name:
+                self._navigate_to_var(n))
+            lbl.bind('<Double-Button-1>', lambda e, n=name:
+                self._navigate_to_var(n))
+
+        for dep_name in dep_names:
+            make_row(dep_name)
+
+        # 关闭按钮
+        btn_frame = tk.Frame(dialog, bg=self.colors['bg_primary'])
+        btn_frame.pack(pady=(0, 15))
+        self._make_action_btn(btn_frame, "关闭", dialog.destroy,
+                              self.colors['text_muted']).pack()
+
+    def _delete_batch(self, batch_id: str):
+        """溯源资料包删除"""
+        if not self.remover:
+            return
+
+        plan = self.remover.analyze_batch_deletion(batch_id)
+        if not plan:
+            messagebox.showwarning("警告", "无法分析该批次，可能批次已清空。", parent=self.root)
+            return
+
+        if not plan.deletable_vars:
+            messagebox.showinfo("提示",
+                f"该批次中所有 Var 均被外部依赖，无法删除。\n\n"
+                f"受保护: {len(plan.protected_vars)} 个",
+                parent=self.root)
+            return
+
+        def on_confirm():
+            success, msg = self.remover.execute_batch_deletion(plan)
+            if success:
+                messagebox.showinfo("成功", msg, parent=self.root)
+                self._refresh_var_list()
+                self.detail_panel.clear()
+            else:
+                messagebox.showerror("失败", msg, parent=self.root)
+
+        dialog = BatchDeleteConfirmDialog(self.root, plan,
+                                           on_confirm=on_confirm)
+        dialog.show()
+
+    def _delete_var_directly(self, var_name: str):
+        addon_dir = self.config.get('addon_packages_dir', '')
+        if not addon_dir:
+            return
+
+        var_path = os.path.join(addon_dir, var_name)
+        if not var_path.endswith('.var'):
+            var_path += '.var'
+
+        if os.path.exists(var_path):
+            try:
+                file_size = os.path.getsize(var_path)
+                os.remove(var_path)
+                self.db.remove_var(var_name)
+                self.db.remove_dependencies_for(var_name)
+                size_str = self._format_file_size(file_size)
+                messagebox.showinfo("成功", f"已删除 {var_name} ({size_str})", parent=self.root)
+                self._refresh_var_list()
+                self.detail_panel.clear()
+            except Exception as e:
+                messagebox.showerror("失败", f"删除失败: {e}", parent=self.root)
+
+    def run(self):
+        self.root.mainloop()
+
+
+def main():
+    try:
+        from tkinterdnd2 import TkinterDnD
+        root = TkinterDnD.Tk()
+    except ImportError:
+        root = tk.Tk()
+
+    app = VargoApp(root)
+    app.run()
+
+
+if __name__ == '__main__':
+    main()

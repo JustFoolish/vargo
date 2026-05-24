@@ -1,0 +1,255 @@
+import os
+from typing import Optional, List, Callable, Any
+import tkinter as tk
+from tkinter import Frame, Canvas, Scrollbar
+
+try:
+    from PIL import Image, ImageTk
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
+
+
+Canvas.create_rounded_rect = lambda self, x1, y1, x2, y2, r=10, **kwargs: self.create_polygon(
+    [x1 + r, y1, x2 - r, y1, x2, y1 + r, x2, y2 - r, x2 - r, y2, x1 + r, y2, x1, y2 - r, x1, y1 + r],
+    smooth=True, **kwargs
+)
+
+
+class VarCanvas(Frame):
+    def __init__(self, parent, item_height: int = 100, thumb_size: int = 80,
+                 on_select: Optional[Callable] = None,
+                 on_double_click: Optional[Callable] = None):
+        super().__init__(parent)
+
+        self.item_height = item_height
+        self.thumb_size = thumb_size
+        self.on_select = on_select
+        self.on_double_click = on_double_click
+
+        self.items: List[dict] = []
+        self.filtered_items: List[dict] = []
+        self.selected_index: Optional[int] = None
+        self.thumbnail_cache: dict = {}
+        self.keyword: str = ""
+        self.type_filter: str = ""
+
+        self.colors = {
+            'bg': '#1a2634',
+            'card': '#243447',
+            'card_hover': '#2d3f54',
+            'selected': '#4a9eff',
+            'selected_hover': '#3a8eef',
+            'text_primary': '#ffffff',
+            'text_secondary': '#a0b4c8',
+            'text_muted': '#6b7d8f',
+            'accent': '#4a9eff',
+        }
+
+        self._setup_ui()
+        self._bind_events()
+
+    def _setup_ui(self):
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        self.canvas = Canvas(self, bg=self.colors['bg'], highlightthickness=0)
+        self.canvas.grid(row=0, column=0, sticky='nsew')
+
+        self.scrollbar = Scrollbar(self, orient='vertical', command=self.canvas.yview,
+                                    bg=self.colors['card'], troughcolor=self.colors['bg'])
+        self.scrollbar.grid(row=0, column=1, sticky='ns')
+
+        self.canvas.config(yscrollcommand=self.scrollbar.set)
+
+        self.scroll_region = self.canvas.create_rectangle(0, 0, 0, 0, fill='', outline='')
+
+    def _bind_events(self):
+        self.canvas.bind('<Button-1>', self._on_click)
+        self.canvas.bind('<Double-Button-1>', self._on_double_click)
+        self.canvas.bind('<MouseWheel>', self._on_mousewheel)
+        self.canvas.bind('<Configure>', self._on_configure)
+
+    def _on_mousewheel(self, event):
+        self.canvas.yview_scroll(-1 * (event.delta // 120), 'units')
+
+    def _on_configure(self, event):
+        self._update_scroll_region()
+
+    def _update_scroll_region(self):
+        height = len(self.filtered_items) * self.item_height
+        self.canvas.configure(scrollregion=(0, 0, self.winfo_width() - 20, height))
+
+    def add_item(self, var_name: str, creator: str, package_name: str = "",
+                 thumb_path: Optional[str] = None, data: Any = None, info_text: str = "",
+                 var_type: str = "", has_image: bool = True):
+        item = {
+            'name': var_name,
+            'creator': creator,
+            'package': package_name,
+            'thumb': thumb_path,
+            'data': data,
+            'info_text': info_text,
+            'var_type': var_type,
+            'has_image': has_image,
+        }
+        self.items.append(item)
+        if self._match_item(item):
+            self.filtered_items.append(item)
+
+    def _match_item(self, item: dict) -> bool:
+        if self.type_filter and item.get('var_type', '') != self.type_filter:
+            return False
+        if not self.keyword:
+            return True
+        keyword = self.keyword.lower()
+        return (keyword in item['name'].lower() or
+                keyword in item['creator'].lower() or
+                keyword in item['package'].lower())
+
+    def clear(self):
+        self.items.clear()
+        self.filtered_items.clear()
+        self.selected_index = None
+        self.canvas.delete('all')
+        self.thumbnail_cache.clear()
+
+    def render(self):
+        self.canvas.delete('all')
+        self._update_scroll_region()
+
+        width = self.canvas.winfo_width() - 20
+        if width <= 0:
+            width = 300
+
+        for i, item in enumerate(self.filtered_items):
+            y = i * self.item_height
+            self._draw_item(0, y, width, item, i == self.selected_index)
+
+    def _draw_item(self, x: int, y: int, width: int, item: dict, selected: bool):
+        card_color = self.colors['selected'] if selected else self.colors['card']
+        text_color = self.colors['text_primary']
+
+        self.canvas.create_rounded_rect(x, y, x + width, y + self.item_height - 4,
+                                         r=8, fill=card_color, outline='')
+
+        thumb_y = y + (self.item_height - self.thumb_size) // 2 - 2
+
+        if item['thumb'] and os.path.exists(item['thumb']):
+            photo = self._load_thumbnail(item['thumb'])
+            if photo:
+                self.canvas.create_rounded_rect(x + 8, thumb_y, x + 8 + self.thumb_size, thumb_y + self.thumb_size,
+                                                r=6, fill='#1a2634', outline='')
+                self.canvas.create_image(x + 8 + self.thumb_size // 2, thumb_y + self.thumb_size // 2,
+                                         image=photo, tag='thumb')
+        else:
+            self.canvas.create_rounded_rect(x + 8, thumb_y, x + 8 + self.thumb_size, thumb_y + self.thumb_size,
+                                            r=6, fill='#1a2634', outline='')
+            self.canvas.create_text(x + 8 + self.thumb_size // 2, thumb_y + self.thumb_size // 2,
+                                    text='📦', fill=self.colors['text_secondary'], font=('Segoe UI', 20))
+
+        text_x = x + self.thumb_size + 20
+        name_y = y + 18
+
+        # 类型标签颜色映射
+        type_colors = {
+            'scene': '#4a9eff',
+            'clothing': '#f39c12',
+            'hair': '#e67e22',
+            'morph': '#9b59b6',
+            'plugin': '#2ecc71',
+            'texture': '#e74c3c',
+            'asset': '#1abc9c',
+            'pose': '#3498db',
+        }
+        var_type = item.get('var_type', '')
+        tc = type_colors.get(var_type, self.colors['text_muted'])
+
+        # 名字行（带类型标记）
+        name_display = f"[{var_type}] {item['name']}" if var_type else item['name']
+        self.canvas.create_text(text_x, name_y, text=name_display,
+                                 anchor='w', fill=text_color, font=('Segoe UI', 11, 'bold'))
+
+        creator_y = y + 40
+        self.canvas.create_text(text_x, creator_y, text=f"by {item['creator']}",
+                                 anchor='w', fill=self.colors['text_secondary'], font=('Segoe UI', 9))
+
+        info_y = y + 62
+        info_text = item.get('info_text', '')
+        if info_text:
+            self.canvas.create_text(text_x, info_y, text=info_text,
+                                     anchor='w', fill=self.colors['accent'], font=('Segoe UI', 8))
+
+    def _load_thumbnail(self, path: str):
+        if path in self.thumbnail_cache:
+            return self.thumbnail_cache[path]
+
+        if not HAS_PIL or not os.path.exists(path):
+            return None
+
+        try:
+            img = Image.open(path)
+            img.thumbnail((self.thumb_size, self.thumb_size))
+            photo = ImageTk.PhotoImage(img)
+            self.thumbnail_cache[path] = photo
+            return photo
+        except Exception:
+            return None
+
+    def _on_click(self, event):
+        y = self.canvas.canvasy(event.y)
+        index = int(y // self.item_height)
+
+        if 0 <= index < len(self.filtered_items):
+            self.selected_index = index
+            self.render()
+            if self.on_select:
+                item = self.filtered_items[index]
+                self.on_select(item)
+
+    def _on_double_click(self, event):
+        y = self.canvas.canvasy(event.y)
+        index = int(y // self.item_height)
+
+        if 0 <= index < len(self.filtered_items):
+            if self.on_double_click:
+                item = self.filtered_items[index]
+                self.on_double_click(item)
+
+    def filter(self, keyword: str):
+        self.keyword = keyword.strip()
+        self.selected_index = None
+        self.filtered_items = [item for item in self.items if self._match_item(item)]
+        self.render()
+
+    def filter_by_type(self, type_str: str):
+        self.type_filter = type_str
+        self.selected_index = None
+        self.filtered_items = [item for item in self.items if self._match_item(item)]
+        self.render()
+
+    def get_selected(self) -> Optional[dict]:
+        if self.selected_index is not None and 0 <= self.selected_index < len(self.filtered_items):
+            return self.filtered_items[self.selected_index]
+        return None
+
+    def get_all_items(self) -> List[dict]:
+        return self.filtered_items
+
+    def set_selection(self, index: int):
+        if 0 <= index < len(self.filtered_items):
+            self.selected_index = index
+            self.render()
+            self._scroll_to_index(index)
+            item = self.filtered_items[index]
+            if self.on_select:
+                self.on_select(item)
+
+    def _scroll_to_index(self, index: int):
+        """滚动 Canvas 使指定索引的项可见"""
+        total = len(self.filtered_items)
+        if total <= 1:
+            return
+        # 让目标项显示在可视区域的上 1/3 处
+        fraction = max(0, min(1, (index - 1) / total))
+        self.canvas.yview_moveto(fraction)
