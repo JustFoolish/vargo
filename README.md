@@ -103,6 +103,9 @@ python tests/analyze_safety.py --sample 0 --scan-content
 - 删除时只有"文件确实删掉"才移除数据库记录；被占用/无权限的文件会保留记录并报错，
   不会出现"删了又复活"（下次启动被当成新文件重新导入）
 - 启动对账会顺带清理：孤儿缩略图、依赖者已不存在的失效依赖边
+- 「🧹 清理旧版本」只删除**没有任何保留 var 精确引用**的旧版本：
+  如果 A 依赖新版、B 依赖旧版，旧版本会被保留——VaM 会优先匹配被点名的版本，
+  不能假设新版本能完全替代旧版本（文件/参数可能不同）
 - 冗余体检（只读，数据库复制到临时目录后分析）：
 
 ```bash
@@ -111,6 +114,13 @@ python tests/analyze_redundancy.py --scan-content --hash
 
 体检三类问题：同一包的多余旧版本（VaM 只加载最高版本）、
 没有任何场景可达的孤儿包、内容完全相同的文件。
+
+旧版本清理也可以在命令行先预览 / 再执行：
+
+```bash
+python tests/cleanup_old_versions.py --scan-content      # 只读预览
+python tests/cleanup_old_versions.py --apply --yes       # 真正删除安全集合
+```
 
 ### 删除
 - 递归传递依赖分析

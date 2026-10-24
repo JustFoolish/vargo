@@ -40,6 +40,7 @@ from core.importer import Importer, ImportResult
 from core.remover import Remover
 from core.scanner import Scanner
 from core.content_scanner import ContentScanner
+from core.redundancy import RedundancyAnalyzer
 from core.var_parser import VarParser
 from gui.canvas_list import VarCanvas
 from gui.detail_panel import DetailPanel
@@ -47,6 +48,7 @@ from gui.config_dialog import ConfigDialog
 from gui.delete_dialog import DeleteConfirmDialog, BatchDeleteConfirmDialog
 from gui.library_dialog import show_library_dialog
 from gui.password_dialog import ZipPasswordDialog
+from gui.redundancy_dialog import RedundancyCleanupDialog
 
 
 def _get_config_path() -> str:
@@ -168,6 +170,7 @@ class VargoApp:
         self._make_header_btn(btn_frame, "⚙ 设置", self._open_config).pack(side='left', padx=3)
         self._make_header_btn(btn_frame, "📁 打开目录", self._open_addon_dir).pack(side='left', padx=3)
         self._make_header_btn(btn_frame, "📚 从资料库导入", self._open_library_import).pack(side='left', padx=3)
+        self._make_header_btn(btn_frame, "🧹 清理旧版本", self._open_redundancy_cleanup).pack(side='left', padx=3)
         self._make_header_btn(btn_frame, "▶ 启动游戏", self._launch_game, highlight_color=self.colors['accent_green']).pack(side='left', padx=3)
         self._make_header_btn(btn_frame, "❓ 使用说明", self._show_help).pack(side='left', padx=3)
 
@@ -743,6 +746,21 @@ class VargoApp:
 
     def _open_config(self):
         ConfigDialog(self.root, self.config_path, self.on_config_changed, self._reinit_and_scan)
+
+    def _open_redundancy_cleanup(self):
+        addon_dir = self.config.get('addon_packages_dir', '')
+        if not self.db or not addon_dir:
+            messagebox.showwarning("警告", "请先配置 AddonPackages 目录", parent=self.root)
+            return
+        analyzer = RedundancyAnalyzer(self.db, addon_dir)
+        dialog = RedundancyCleanupDialog(self.root, analyzer, self.colors,
+                                         on_done=self._after_redundancy_cleanup)
+        dialog.show()
+
+    def _after_redundancy_cleanup(self):
+        if self.remover:
+            self.remover.invalidate()
+        self._refresh_var_list()
 
     def _show_help(self):
         dialog = tk.Toplevel(self.root)

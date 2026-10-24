@@ -74,5 +74,31 @@ bdlg.dialog.update()
 bdlg.dialog.destroy()
 print('batch delete dialog OK')
 
+# ==== 旧版本清理对话框 ====
+import time  # noqa: E402
+
+from core.redundancy import CleanupCandidate, CleanupPlan  # noqa: E402
+from gui.redundancy_dialog import RedundancyCleanupDialog  # noqa: E402
+
+
+class _FakeAnalyzer:
+    def plan_cleanup(self):
+        return CleanupPlan(
+            safe=[CleanupCandidate('Old.Pack.4', 'x', 12_345_678, 'Old.Pack', 4, 'Old.Pack.6')],
+            referenced=[CleanupCandidate('Keep.Pack.3', 'y', 2_345_678, 'Keep.Pack', 3, 'Keep.Pack.5')],
+            referenced_by={'Keep.Pack.3': ['Scene.A.1']},
+            content_scanned=100, content_total=120)
+
+    def execute_cleanup(self, progress=None):
+        return {'removed': ['Old.Pack.4'], 'failed': [], 'freed': 12_345_678, 'total': 1}
+
+
+cleanup_dialog = RedundancyCleanupDialog(root, _FakeAnalyzer(), app.colors)
+cleanup_dialog._on_plan(_FakeAnalyzer().plan_cleanup())
+root.update()
+text = cleanup_dialog.text.get('1.0', 'end')
+print('redundancy dialog OK, chars:', len(text), 'has old:', 'Old.Pack.4' in text)
+cleanup_dialog.dialog.destroy()
+
 root.destroy()
 print('GUI smoke OK')
