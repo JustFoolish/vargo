@@ -329,6 +329,13 @@ class Remover:
         records = self.database.get_all_import_records()
         return [r.main_var_name for r in records]
 
+    def dependency_summary(self, var_name: str) -> Tuple[int, int]:
+        """返回 (声明依赖数, 缺失依赖数)，供列表标记使用。"""
+        index = self._get_index()
+        dependencies = index.deps_of(var_name)
+        missing = sum(1 for dep in dependencies if not index.best(dep))
+        return len(dependencies), missing
+
     def get_var_info(self, var_name: str) -> Optional[dict]:
         var = self.database.get_var(var_name)
         if not var:
@@ -341,6 +348,7 @@ class Remover:
             'file_size': var.file_size,
             'modified_at': var.modified_at,
             'installed_at': var.installed_at,
+            'var_type': var.var_type,
             'file_path': var.file_path if hasattr(var, 'file_path') and var.file_path else None,
         }
 
@@ -379,9 +387,11 @@ class Remover:
             'name': var.name if var else var_name,
             'creator': var.creator if var else 'Unknown',
             'package_name': var.package_name if var else 'Unknown',
+            'var_type': var.var_type if var else None,
             'dependencies': dep_details,
             'dependents': dependent_details,
             'file_size': var.file_size if var else (os.path.getsize(package.path) if package else 0),
             'modified_at': var.modified_at if var else None,
+            'installed_at': var.installed_at if var else None,
             'file_path': var.file_path if var else (package.path if package else None),
         }

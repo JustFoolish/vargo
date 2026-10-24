@@ -44,6 +44,7 @@ class VarCanvas(Frame):
             'text_secondary': '#a0b4c8',
             'text_muted': '#6b7d8f',
             'accent': '#4a9eff',
+            'accent_red': '#e74c3c',
         }
 
         self._setup_ui()
@@ -56,7 +57,7 @@ class VarCanvas(Frame):
         self.canvas = Canvas(self, bg=self.colors['bg'], highlightthickness=0)
         self.canvas.grid(row=0, column=0, sticky='nsew')
 
-        self.scrollbar = Scrollbar(self, orient='vertical', command=self.canvas.yview,
+        self.scrollbar = Scrollbar(self, orient='vertical', command=self._on_scroll,
                                     bg=self.colors['card'], troughcolor=self.colors['bg'])
         self.scrollbar.grid(row=0, column=1, sticky='ns')
 
@@ -70,19 +71,37 @@ class VarCanvas(Frame):
         self.canvas.bind('<MouseWheel>', self._on_mousewheel)
         self.canvas.bind('<Configure>', self._on_configure)
 
+    def _on_scroll(self, *args):
+        self.canvas.yview(*args)
+        self._render_visible()
+
     def _on_mousewheel(self, event):
         self.canvas.yview_scroll(-1 * (event.delta // 120), 'units')
+        self._render_visible()
 
     def _on_configure(self, event):
         self._update_scroll_region()
+        self._render_visible()
 
     def _update_scroll_region(self):
         height = len(self.filtered_items) * self.item_height
         self.canvas.configure(scrollregion=(0, 0, self.winfo_width() - 20, height))
 
+    TYPE_LABELS = {
+        'scene': '场景', 'clothing': '服装', 'hair': '头发', 'morph': '变形',
+        'plugin': '插件', 'texture': '贴图', 'asset': '资产', 'pose': '姿势',
+        'unknown': '其他',
+    }
+    TYPE_COLORS = {
+        'scene': '#4a9eff', 'clothing': '#f39c12', 'hair': '#e67e22',
+        'morph': '#9b59b6', 'plugin': '#2ecc71', 'texture': '#e74c3c',
+        'asset': '#1abc9c', 'pose': '#3498db',
+    }
+
     def add_item(self, var_name: str, creator: str, package_name: str = "",
                  thumb_path: Optional[str] = None, data: Any = None, info_text: str = "",
-                 var_type: str = "", has_image: bool = True):
+                 var_type: str = "", has_image: bool = True,
+                 missing_deps: int = 0, dep_count: int = 0):
         item = {
             'name': var_name,
             'creator': creator,
@@ -92,6 +111,8 @@ class VarCanvas(Frame):
             'info_text': info_text,
             'var_type': var_type,
             'has_image': has_image,
+            'missing_deps': missing_deps,
+            'dep_count': dep_count,
         }
         self.items.append(item)
         if self._match_item(item):
@@ -117,14 +138,52 @@ class VarCanvas(Frame):
     def render(self):
         self.canvas.delete('all')
         self._update_scroll_region()
+        self._render_visible()
 
+    def _visible_range(self):
+        total = len(self.filtered_items)
+        if total == 0:
+            return 0, 0
+        height = self.canvas.winfo_height()
+        if height <= 1:
+            return 0, min(total, 40)
+        top = self.canvas.canvasy(0)
+        start = max(0, int(top // self.item_height) - 1)
+        end = min(total, int((top + height) // self.item_height) + 2)
+        return start, end
+
+    def _render_visible(self):
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.canvas.delete('all')
+        start, end = self._visible_range()
         width = self.canvas.winfo_width() - 20
         if width <= 0:
             width = 300
+        for index in range(start, end):
+            item = self.filtered_items[index]
+            self._draw_item(0, index * self.item_height, width, item,
+                            index == self.selected_index)
 
-        for i, item in enumerate(self.filtered_items):
-            y = i * self.item_height
-            self._draw_item(0, y, width, item, i == self.selected_index)
+    @staticmethod
+    def _text_px(text: str) -> float:
+        return sum(12.0 if ord(ch) > 127 else 6.6 for ch in text)
+
+    def _truncate(self, text: str, max_px: float) -> str:
+        if max_px <= 0 or self._text_px(text) <= max_px:
+            return text
+        out = []
+        width = 0.0
+        for ch in text:
+            char_width = 12.0 if ord(ch) > 127 else 6.6
+            if width + char_width > max_px - 14:
+                break
+            out.append(ch)
+            width += char_width
+        return ''.join(out) + '…'
 
     def _draw_item(self, x: int, y: int, width: int, item: dict, selected: bool):
         card_color = self.colors['selected'] if selected else self.colors['card']
@@ -151,34 +210,38 @@ class VarCanvas(Frame):
         text_x = x + self.thumb_size + 20
         name_y = y + 18
 
-        # 类型标签颜色映射
-        type_colors = {
-            'scene': '#4a9eff',
-            'clothing': '#f39c12',
-            'hair': '#e67e22',
-            'morph': '#9b59b6',
-            'plugin': '#2ecc71',
-            'texture': '#e74c3c',
-            'asset': '#1abc9c',
-            'pose': '#3498db',
-        }
         var_type = item.get('var_type', '')
-        tc = type_colors.get(var_type, self.colors['text_muted'])
+        type_label = self.TYPE_LABELS.get(var_type, '其他')
+        type_color = self.TYPE_COLORS.get(var_type, self.colors['text_muted'])
 
-        # 名字行（带类型标记）
-        name_display = f"[{var_type}] {item['name']}" if var_type else item['name']
-        self.canvas.create_text(text_x, name_y, text=name_display,
+        chip_w = 46
+        self.canvas.create_rounded_rect(text_x, name_y - 9, text_x + chip_w, name_y + 9,
+                                        r=4, fill=type_color, outline='')
+        self.canvas.create_text(text_x + chip_w / 2, name_y, text=type_label,
+                                fill='#ffffff', font=('Segoe UI', 7, 'bold'))
+
+        name_x = text_x + chip_w + 8
+        name_width = width - (name_x - x) - 10
+        self.canvas.create_text(name_x, name_y,
+                                 text=self._truncate(item['name'], name_width),
                                  anchor='w', fill=text_color, font=('Segoe UI', 11, 'bold'))
 
-        creator_y = y + 40
-        self.canvas.create_text(text_x, creator_y, text=f"by {item['creator']}",
+        creator_y = y + 42
+        self.canvas.create_text(text_x, creator_y,
+                                 text=self._truncate(f"by {item['creator']}", width - 90),
                                  anchor='w', fill=self.colors['text_secondary'], font=('Segoe UI', 9))
 
-        info_y = y + 62
+        info_y = y + 64
         info_text = item.get('info_text', '')
+        missing = item.get('missing_deps', 0)
+        if missing:
+            info_text = f"⚠ {missing} 个依赖缺失 · {info_text}"
         if info_text:
-            self.canvas.create_text(text_x, info_y, text=info_text,
-                                     anchor='w', fill=self.colors['accent'], font=('Segoe UI', 8))
+            self.canvas.create_text(text_x, info_y,
+                                     text=self._truncate(info_text, width - (text_x - x) - 10),
+                                     anchor='w',
+                                     fill=self.colors['accent_red'] if missing else self.colors['accent'],
+                                     font=('Segoe UI', 8))
 
     def _load_thumbnail(self, path: str):
         if path in self.thumbnail_cache:

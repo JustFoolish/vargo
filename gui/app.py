@@ -63,16 +63,26 @@ class VargoApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title("vargo")
-        # 适配屏幕大小
-        screen_w = self.root.winfo_screenwidth()
-        screen_h = self.root.winfo_screenheight()
-        w = min(1280, screen_w - 100)
-        h = min(900, screen_h - 100)
-        self.root.geometry(f"{w}x{h}")
-        self.root.minsize(950, 700)
 
         self.config_path = _get_config_path()
         self.config = self._load_config()
+
+        # 默认窗口：足够同时放下列表和完整详情；上次的大小/位置会恢复
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        width = max(1100, min(1440, screen_w - 80))
+        height = max(720, min(940, screen_h - 80))
+        self.root.geometry(f"{width}x{height}")
+        self.root.minsize(1100, 720)
+        saved_geometry = self.config.get('window_geometry')
+        if saved_geometry:
+            try:
+                self.root.geometry(saved_geometry)
+            except tk.TclError:
+                pass
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        self.sort_mode = self.config.get('sort_mode', 'scene_time')
 
         self.db: Optional[Database] = None
         self.scanner: Optional[Scanner] = None
@@ -146,40 +156,54 @@ class VargoApp:
 
         self._create_header()
         self._create_main_content()
+        self._create_status_bar()
+        self._bind_shortcuts()
 
     def _create_header(self):
-        header = tk.Frame(self.root, bg=self.colors['bg_primary'], height=60)
+        header = tk.Frame(self.root, bg=self.colors['bg_primary'], height=58)
         header.grid(row=0, column=0, sticky='ew')
-        header.columnconfigure(0, weight=1)
+        header.columnconfigure(0, weight=0)
         header.columnconfigure(1, weight=1)
-        header.columnconfigure(2, weight=1)
+        header.columnconfigure(2, weight=0)
+
+        btn_frame = tk.Frame(header, bg=self.colors['bg_primary'])
+        btn_frame.grid(row=0, column=0, sticky='w', padx=14)
+
+        self._make_header_btn(btn_frame, "⚙ 设置", self._open_config).pack(side='left', padx=2)
+        self._make_header_btn(btn_frame, "📁 目录", self._open_addon_dir).pack(side='left', padx=2)
+        self._make_header_btn(btn_frame, "📚 资料库", self._open_library_import).pack(side='left', padx=2)
+        self._make_header_btn(btn_frame, "🧹 清理旧版", self._open_redundancy_cleanup).pack(side='left', padx=2)
+        self._make_header_btn(btn_frame, "▶ 启动", self._launch_game,
+                              highlight_color=self.colors['accent_green']).pack(side='left', padx=2)
+        self._make_header_btn(btn_frame, "❓ 说明", self._show_help).pack(side='left', padx=2)
 
         title_frame = tk.Frame(header, bg=self.colors['bg_primary'])
         title_frame.grid(row=0, column=1, sticky='ns')
-
         tk.Label(title_frame, text="vargo", bg=self.colors['bg_primary'],
-                 fg=self.colors['text_primary'], font=('Segoe UI', 20, 'bold')).pack(pady=(12, 2))
-
+                 fg=self.colors['text_primary'], font=('Segoe UI', 18, 'bold')).pack(pady=(8, 0))
         self.subtitle_label = tk.Label(title_frame, text="", bg=self.colors['bg_primary'],
-                                        fg=self.colors['text_secondary'], font=('Segoe UI', 10))
-        self.subtitle_label.pack(pady=(0, 8))
+                                        fg=self.colors['text_secondary'], font=('Segoe UI', 9))
+        self.subtitle_label.pack()
 
-        btn_frame = tk.Frame(header, bg=self.colors['bg_primary'])
-        btn_frame.grid(row=0, column=0, sticky='w', padx=20)
+        tk.Label(header, text="VaM 资源管理", bg=self.colors['bg_primary'],
+                 fg=self.colors['text_muted'], font=('Segoe UI', 8)).grid(
+            row=0, column=2, sticky='e', padx=14)
 
-        self._make_header_btn(btn_frame, "⚙ 设置", self._open_config).pack(side='left', padx=3)
-        self._make_header_btn(btn_frame, "📁 打开目录", self._open_addon_dir).pack(side='left', padx=3)
-        self._make_header_btn(btn_frame, "📚 从资料库导入", self._open_library_import).pack(side='left', padx=3)
-        self._make_header_btn(btn_frame, "🧹 清理旧版本", self._open_redundancy_cleanup).pack(side='left', padx=3)
-        self._make_header_btn(btn_frame, "▶ 启动游戏", self._launch_game, highlight_color=self.colors['accent_green']).pack(side='left', padx=3)
-        self._make_header_btn(btn_frame, "❓ 使用说明", self._show_help).pack(side='left', padx=3)
+    def _create_status_bar(self):
+        bar = tk.Frame(self.root, bg=self.colors['bg_secondary'], height=28)
+        bar.grid(row=2, column=0, sticky='ew')
+        bar.grid_propagate(False)
+        bar.columnconfigure(1, weight=1)
 
-        status_frame = tk.Frame(header, bg=self.colors['bg_primary'])
-        status_frame.grid(row=0, column=2, sticky='e', padx=20)
+        self.status_label = tk.Label(bar, text="", bg=self.colors['bg_secondary'],
+                                      fg=self.colors['text_secondary'], font=('Segoe UI', 9),
+                                      anchor='w')
+        self.status_label.grid(row=0, column=0, sticky='w', padx=14, pady=4)
 
-        self.status_label = tk.Label(status_frame, text="", bg=self.colors['bg_primary'],
-                                      fg=self.colors['text_secondary'], font=('Segoe UI', 10))
-        self.status_label.pack(side='right', pady=15)
+        self.library_stats_label = tk.Label(bar, text="", bg=self.colors['bg_secondary'],
+                                             fg=self.colors['text_muted'], font=('Segoe UI', 9),
+                                             anchor='e')
+        self.library_stats_label.grid(row=0, column=2, sticky='e', padx=14, pady=4)
 
     def _make_header_btn(self, parent, text, command, highlight_color=None):
         bg = highlight_color if highlight_color else self.colors['bg_secondary']
@@ -192,17 +216,38 @@ class VargoApp:
 
     def _create_main_content(self):
         main_frame = tk.Frame(self.root, bg=self.colors['bg_primary'])
-        main_frame.grid(row=1, column=0, sticky='nsew', padx=15, pady=(0, 15))
-        main_frame.columnconfigure(0, weight=4)
-        main_frame.columnconfigure(1, weight=5)
+        main_frame.grid(row=1, column=0, sticky='nsew', padx=12, pady=(0, 10))
+        main_frame.columnconfigure(0, weight=1)
         main_frame.rowconfigure(0, weight=1)
 
-        self._create_left_panel(main_frame)
-        self._create_right_panel(main_frame)
+        paned = tk.PanedWindow(main_frame, orient='horizontal', sashwidth=6,
+                               bd=0, relief='flat', sashrelief='flat',
+                               bg=self.colors['border'], showhandle=False)
+        paned.grid(row=0, column=0, sticky='nsew')
+        self.main_paned = paned
+
+        left = tk.Frame(paned, bg=self.colors['bg_primary'])
+        right = tk.Frame(paned, bg=self.colors['bg_primary'])
+        paned.add(left, minsize=460, width=700)
+        paned.add(right, minsize=500, width=720)
+
+        self._create_left_panel(left)
+        self._create_right_panel(right)
+        self.root.after(200, self._restore_sash)
+
+    def _restore_sash(self):
+        try:
+            width = self.main_paned.winfo_width()
+            sash = self.config.get('main_sash')
+            if not isinstance(sash, int) or not (250 < sash < width - 250):
+                sash = int(width * 0.52)
+            self.main_paned.sash_place(0, sash, 0)
+        except Exception:
+            pass
 
     def _create_left_panel(self, parent):
         left_container = tk.Frame(parent, bg=self.colors['bg_primary'])
-        left_container.grid(row=0, column=0, sticky='nsew', padx=(0, 10))
+        left_container.pack(fill='both', expand=True)
         left_container.columnconfigure(0, weight=1)
         left_container.rowconfigure(2, weight=1)
 
@@ -286,6 +331,17 @@ class VargoApp:
                                           fg=self.colors['text_muted'], font=('Segoe UI', 9))
         self.list_stats_label.pack(side='right')
 
+        self.sort_btn = tk.Label(header_frame, text="排序: 场景优先",
+                                  bg=self.colors['bg_secondary'], fg=self.colors['text_secondary'],
+                                  font=('Segoe UI', 8), padx=8, pady=2, cursor='hand1')
+        self.sort_btn.pack(side='right', padx=(0, 8))
+        self.sort_btn.config(text=f"排序: {dict(self.SORT_MODES).get(self.sort_mode, '场景优先')}")
+        self.sort_btn.bind('<Button-1>', lambda e: self._cycle_sort())
+        self.sort_btn.bind('<Enter>', lambda e: self.sort_btn.configure(bg=self.colors['accent_blue'],
+                                                                       fg='#ffffff'))
+        self.sort_btn.bind('<Leave>', lambda e: self.sort_btn.configure(bg=self.colors['bg_secondary'],
+                                                                       fg=self.colors['text_secondary']))
+
         self.var_canvas = VarCanvas(
             list_card,
             item_height=100,
@@ -305,19 +361,31 @@ class VargoApp:
 
     def _create_right_panel(self, parent):
         right_container = tk.Frame(parent, bg=self.colors['bg_primary'])
-        right_container.grid(row=0, column=1, sticky='nsew')
+        right_container.pack(fill='both', expand=True)
         right_container.columnconfigure(0, weight=1)
         right_container.rowconfigure(0, weight=0)  # 导入区不自动扩展
         right_container.rowconfigure(1, weight=1)  # 详情区自动扩展
 
         import_card = self._make_card(right_container)
-        import_card.grid(row=0, column=0, sticky='ew', pady=(0, 10))
+        import_card.grid(row=0, column=0, sticky='ew', pady=(0, 8))
 
-        tk.Label(import_card, text="📥 导入 Var", bg=self.colors['bg_card'],
+        self.import_header = tk.Frame(import_card, bg=self.colors['bg_card'])
+        self.import_header.pack(fill='x', padx=15, pady=(8, 0))
+        tk.Label(self.import_header, text="📥 导入 Var", bg=self.colors['bg_card'],
                  fg=self.colors['text_primary'], font=('Segoe UI', 12, 'bold'),
-                 anchor='w').pack(anchor='w', padx=15, pady=(10, 5))
+                 anchor='w').pack(side='left')
+        self.import_toggle_btn = tk.Label(self.import_header, text="收起 ▴",
+                                          bg=self.colors['bg_secondary'],
+                                          fg=self.colors['text_secondary'],
+                                          font=('Segoe UI', 9), padx=8, pady=2,
+                                          cursor='hand1')
+        self.import_toggle_btn.pack(side='right')
+        self.import_toggle_btn.bind('<Button-1>', lambda e: self._toggle_import_panel())
 
-        self.drop_frame = tk.Frame(import_card, bg=self.colors['drop_zone'], relief='solid', bd=2)
+        self.import_body = tk.Frame(import_card, bg=self.colors['bg_card'])
+        self.import_body.pack(fill='both', expand=True)
+
+        self.drop_frame = tk.Frame(self.import_body, bg=self.colors['drop_zone'], relief='solid', bd=2)
         self.drop_frame.pack(fill='x', padx=15, pady=10)
         self.drop_frame.configure(highlightbackground=self.colors['border'], highlightthickness=2)
 
@@ -334,10 +402,14 @@ class VargoApp:
         self.drop_frame.bind('<Leave>', lambda e: self._on_drop_leave())
 
         if HAS_DND:
-            self.drop_frame.drop_target_register(DND_FILES)
-            self.drop_frame.dnd_bind('<<Drop>>', self._on_drop)
+            try:
+                self.drop_frame.drop_target_register(DND_FILES)
+                self.drop_frame.dnd_bind('<<Drop>>', self._on_drop)
+            except Exception:
+                # 纯 tk.Tk 或打包环境缺少 tkdnd 时不启用拖拽
+                pass
 
-        self.var_selector_frame = tk.Frame(import_card, bg=self.colors['bg_card'])
+        self.var_selector_frame = tk.Frame(self.import_body, bg=self.colors['bg_card'])
         self.var_selector_frame.pack_forget()
 
         tk.Label(self.var_selector_frame, text="选择主 Var:", bg=self.colors['bg_card'],
@@ -402,14 +474,14 @@ class VargoApp:
 
         # _create_right_panel的剩余部分
         self.import_card = import_card
-        self.import_preview_frame = tk.Frame(import_card, bg=self.colors['bg_card'])
-        self.import_preview_frame.pack(fill='both', expand=True, padx=15, pady=(0, 10))
+        self.import_preview_frame = tk.Frame(self.import_body, bg=self.colors['bg_card'])
+        self.import_preview_frame.pack_forget()  # 没有导入任务时不占高度
 
         preview_scroll_y = tk.Scrollbar(self.import_preview_frame, orient='vertical')
         preview_scroll_y.pack(side='right', fill='y')
 
         self.preview_text = tk.Text(
-            self.import_preview_frame, height=18,
+            self.import_preview_frame, height=10,
             yscrollcommand=preview_scroll_y.set,
             state='disabled', font=('Consolas', 10), bg=self.colors['bg_secondary'],
             fg=self.colors['text_primary'], relief='flat', bd=0
@@ -417,7 +489,7 @@ class VargoApp:
         self.preview_text.pack(side='left', fill='both', expand=True)
         preview_scroll_y.config(command=self.preview_text.yview)
 
-        btn_frame = tk.Frame(import_card, bg=self.colors['bg_card'])
+        btn_frame = tk.Frame(self.import_body, bg=self.colors['bg_card'])
         btn_frame.pack(fill='x', padx=15, pady=(0, 12))
 
         self.import_btn = self._make_action_btn(btn_frame, "✓ 确认导入",
@@ -438,8 +510,19 @@ class VargoApp:
 
         self.detail_panel = DetailPanel(detail_card, thumb_size=200,
                                          on_batch_delete=self._delete_batch,
-                                         on_view_batch=self._view_batch)
+                                         on_view_batch=self._view_batch,
+                                         on_open_var=self._navigate_to_var,
+                                         on_open_folder=self._open_file_location,
+                                         on_copy=self._copy_to_clipboard)
         self.detail_panel.pack(fill='both', expand=True, padx=10, pady=(0, 10))
+
+    def _toggle_import_panel(self):
+        if self.import_body.winfo_ismapped():
+            self.import_body.pack_forget()
+            self.import_toggle_btn.config(text="展开 ▾")
+        else:
+            self.import_body.pack(fill='both', expand=True)
+            self.import_toggle_btn.config(text="收起 ▴")
 
     def _update_selector_height(self):
         """根据项目数量动态调整列表高度，最大高度限制为150px"""
@@ -1517,21 +1600,21 @@ class VargoApp:
 
         self.var_canvas.clear()
         vars = self.db.get_all_vars()
+        vars = self._sort_vars(vars)
 
-        # 按类型排序：SCENE类型优先，然后按时间
-        vars.sort(key=lambda v: (
-            not (v.var_type and v.var_type.value == 'scene'),
-            -(v.installed_at.timestamp() if v.installed_at else 0)
-        ))
-
+        missing_total = 0
         for var in vars:
             thumb_path = self.scanner.get_thumbnail_path(var.name)
             size_str = self._format_file_size(var.file_size) if var.file_size else 'N/A'
-            if var.installed_at:
-                date_str = var.installed_at.strftime('%Y-%m-%d')
-            else:
-                date_str = 'N/A'
-            info_text = f"{size_str} | {date_str}"
+            date_str = var.installed_at.strftime('%Y-%m-%d') if var.installed_at else 'N/A'
+            dep_count, missing = 0, 0
+            if self.remover:
+                try:
+                    dep_count, missing = self.remover.dependency_summary(var.name)
+                except Exception:
+                    dep_count, missing = 0, 0
+            missing_total += 1 if missing else 0
+            info_text = f"{size_str} · {date_str} · {dep_count} 依赖"
             var_type_val = var.var_type.value if var.var_type else 'unknown'
             self.var_canvas.add_item(
                 var_name=var.name,
@@ -1542,67 +1625,149 @@ class VargoApp:
                 info_text=info_text,
                 var_type=var_type_val,
                 has_image=var.has_image,
+                missing_deps=missing,
+                dep_count=dep_count,
             )
 
         self.var_canvas.render()
 
-        # 显示类型统计
         main_count = sum(1 for v in vars if v.var_type and v.var_type.value == 'scene')
         acc_count = len(vars) - main_count
-        self.list_stats_label.config(text=f"场景 {main_count} | 配件 {acc_count}")
-
+        self.list_stats_label.config(text=f"场景 {main_count} · 配件 {acc_count}")
+        self.library_stats_label.config(
+            text=f"共 {len(vars)} 个 Var · 场景 {main_count} · 有缺失依赖 {missing_total} 个")
         self.status_label.config(text=f"共 {len(vars)} 个 Var")
+
+    def _sort_vars(self, vars):
+        mode = self.sort_mode
+        if mode == 'name':
+            return sorted(vars, key=lambda v: v.name.lower())
+        if mode == 'size':
+            return sorted(vars, key=lambda v: v.file_size or 0, reverse=True)
+        if mode == 'installed':
+            return sorted(vars, key=lambda v: v.installed_at.timestamp() if v.installed_at else 0,
+                          reverse=True)
+        if mode == 'type':
+            return sorted(vars, key=lambda v: (v.var_type.value if v.var_type else 'unknown',
+                                               v.name.lower()))
+        # 默认：场景优先，其次按导入时间倒序
+        return sorted(vars, key=lambda v: (
+            not (v.var_type and v.var_type.value == 'scene'),
+            -(v.installed_at.timestamp() if v.installed_at else 0)))
+
+    SORT_MODES = [
+        ('scene_time', '场景优先'),
+        ('name', '名称 A→Z'),
+        ('size', '文件大小'),
+        ('installed', '导入时间'),
+        ('type', '类型'),
+    ]
+
+    def _cycle_sort(self):
+        keys = [key for key, _ in self.SORT_MODES]
+        labels = dict(self.SORT_MODES)
+        try:
+            index = (keys.index(self.sort_mode) + 1) % len(keys)
+        except ValueError:
+            index = 0
+        self.sort_mode = keys[index]
+        self.sort_btn.config(text=f"排序: {labels[self.sort_mode]}")
+        self._refresh_var_list()
 
     def _on_var_selected(self, item: dict):
         if not item or not self.db:
             return
 
         var_name = item['name']
-        var_info = self.remover.get_var_info(var_name) if self.remover else None
+        var_info = None
+        if self.remover:
+            var_info = self.remover.get_var_detailed_info(var_name)
+            if not var_info:
+                var_info = self.remover.get_var_info(var_name)
+        if not var_info:
+            return
+
+        # 兜底：老接口返回的是字符串依赖，转成带解析状态的结构
+        dependencies = var_info.get('dependencies') or []
+        if dependencies and isinstance(dependencies[0], str):
+            converted = []
+            for dep in dependencies:
+                resolved = self.remover._resolve_var_name(dep) if self.remover else None
+                converted.append({'name': dep, 'resolved': resolved or '',
+                                  'exists': bool(resolved)})
+            var_info['dependencies'] = converted
+
         import_record = self.db.get_import_record(var_name)
+        thumb_path = self.scanner.get_thumbnail_path(var_name) if self.scanner else None
+        var_file_path = var_info.get('file_path')
 
-        if var_info:
-            thumb_path = self.scanner.get_thumbnail_path(var_name) if self.scanner else None
-            var_file_path = var_info.get('file_path')
+        batch_id = None
+        batch_var_count = 0
+        batches = self.db.get_batches_for_var(var_name)
+        if batches:
+            batch_id = batches[0].get('batch_id')
+            if batch_id:
+                batch_vars = self.db.get_batch_vars(batch_id)
+                batch_var_count = sum(1 for r in batch_vars if r.get('exists_in_db'))
 
-            # 查询批次信息
-            batch_id = None
-            batch_var_count = 0
-            batches = self.db.get_batches_for_var(var_name)
-            if batches:
-                latest_batch = batches[0]
-                batch_id = latest_batch.get('batch_id')
-                if batch_id:
-                    batch_vars = self.db.get_batch_vars(batch_id)
-                    batch_var_count = sum(1 for r in batch_vars if r.get('exists_in_db'))
+        installed_at = var_info.get('installed_at')
+        ts_display = installed_at.strftime('%Y-%m-%d %H:%M') if hasattr(installed_at, 'strftime') \
+            else (str(installed_at) if installed_at else None)
 
-            ts = var_info.get('installed_at') if var_info else None
-            ts_display = str(ts).replace('T', ' ')[:19] if ts else None
-            self.detail_panel.show(var_info,
-                                   {'timestamp': ts_display,
-                                    'incremental_deps': import_record.incremental_deps if import_record else []},
-                                   thumb_path, var_file_path,
-                                   batch_id=batch_id, batch_var_count=batch_var_count)
+        try:
+            content_refs = self.db.get_content_refs(var_name)
+        except Exception:
+            content_refs = []
+
+        self.detail_panel.show(
+            var_info,
+            {'timestamp': ts_display,
+             'incremental_deps': import_record.incremental_deps if import_record else []},
+            thumb_path,
+            var_file_path,
+            batch_id=batch_id,
+            batch_var_count=batch_var_count,
+            dependency_details=var_info.get('dependencies'),
+            dependent_details=var_info.get('dependents'),
+            content_refs=content_refs,
+        )
 
     def _on_var_double_click(self, item: dict):
-        if not item:
+        if not item or not self.remover:
             return
-        var_name = item['name']
+        info = self.remover.get_var_info(item['name'])
+        if info and info.get('file_path'):
+            self._open_file_location(info['file_path'])
 
-        if self.remover:
-            info = self.remover.get_var_info(var_name)
-            if info:
-                deps_str = '\n'.join([f"  - {d}" for d in info.get('dependencies', [])])
-                msg = f"名称: {info['name']}\n创建者: {info['creator']}\n\n依赖 ({len(info['dependencies'])}):\n{deps_str}"
-                messagebox.showinfo(var_name, msg, parent=self.root)
+    def _open_file_location(self, path: str):
+        if not path or path == 'N/A':
+            return
+        try:
+            import subprocess
+            if os.path.isdir(path):
+                os.startfile(path)
+            else:
+                subprocess.Popen(['explorer', '/select,', os.path.normpath(path)])
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror('打开失败', f'无法打开位置:\n{path}\n\n{exc}', parent=self.root)
+
+    def _copy_to_clipboard(self, text: str):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text or '')
+            self.status_label.config(text='已复制到剪贴板')
+        except Exception:
+            pass
 
     def _on_search(self):
         keyword = self.search_entry.get().strip()
         self.var_canvas.filter(keyword)
+        self._update_filter_stats()
 
     def _clear_search(self):
         self.search_entry.delete(0, 'end')
         self.var_canvas.filter('')
+        self._update_filter_stats()
 
     def _on_type_filter(self, type_val: str):
         """点击类型筛选按钮"""
@@ -1614,6 +1779,17 @@ class VargoApp:
             else:
                 btn.configure(bg=self.colors['bg_secondary'], fg=self.colors['text_secondary'])
         self.var_canvas.filter_by_type(type_val)
+        self._update_filter_stats()
+
+    def _update_filter_stats(self):
+        total = len(self.var_canvas.items)
+        shown = len(self.var_canvas.filtered_items)
+        if shown != total:
+            self.list_stats_label.config(text=f"显示 {shown} / {total}")
+        else:
+            scenes = sum(1 for item in self.var_canvas.items
+                         if item.get('var_type') == 'scene')
+            self.list_stats_label.config(text=f"场景 {scenes} · 配件 {total - scenes}")
 
     def _delete_selected(self):
         selected_item = self.var_canvas.get_selected()
@@ -1981,6 +2157,47 @@ class VargoApp:
                 self.detail_panel.clear()
             except Exception as e:
                 messagebox.showerror("失败", f"删除失败: {e}", parent=self.root)
+
+    def _bind_shortcuts(self):
+        self.root.bind('<Up>', lambda e: self._move_selection(-1))
+        self.root.bind('<Down>', lambda e: self._move_selection(1))
+        self.root.bind('<Delete>', lambda e: self._delete_key())
+        self.root.bind('<Control-f>', lambda e: self.search_entry.focus_set())
+
+    def _typing_in_input(self) -> bool:
+        try:
+            widget = self.root.focus_get()
+        except Exception:
+            widget = None
+        return isinstance(widget, (tk.Entry, tk.Text, tk.Listbox))
+
+    def _move_selection(self, delta: int):
+        if self._typing_in_input():
+            return None
+        total = len(self.var_canvas.filtered_items)
+        if not total:
+            return 'break'
+        current = self.var_canvas.selected_index
+        index = 0 if current is None else max(0, min(total - 1, current + delta))
+        self.var_canvas.set_selection(index)
+        return 'break'
+
+    def _delete_key(self):
+        if not self._typing_in_input():
+            self._delete_selected()
+        return 'break'
+
+    def _on_close(self):
+        try:
+            self.config['window_geometry'] = self.root.geometry()
+            self.config['sort_mode'] = self.sort_mode
+            try:
+                self.config['main_sash'] = int(self.main_paned.sash_coord(0)[0])
+            except Exception:
+                pass
+            self._save_config_file()
+        finally:
+            self.root.destroy()
 
     def run(self):
         self.root.mainloop()
