@@ -231,7 +231,7 @@ class Importer:
     # 导入执行
     # ============================================================
 
-    def execute_import(self, import_dir: str, result: ImportResult) -> Tuple[bool, str]:
+    def execute_import(self, import_dir: str, result: ImportResult, source_label: str = None) -> Tuple[bool, str]:
         if not result.success:
             return False, result.error_message or "导入分析失败"
 
@@ -316,7 +316,7 @@ class Importer:
             # 记录导入批次（关联）
             main_creator = main_var.creator or ''
             batch_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{main_var.package_name}"
-            self.database.create_batch(batch_id, import_dir, result.source_type or 'folder', main_creator)
+            self.database.create_batch(batch_id, source_label or import_dir, result.source_type or 'folder', main_creator)
             # 主var
             self.database.add_batch_var(batch_id, main_var.name, 'main', main_creator)
             # 所有依赖（包括已存在的）

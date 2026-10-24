@@ -32,7 +32,8 @@ vargo/
 │   ├── detail_panel.py     # 详情面板 (预览图、依赖、批次信息)
 │   ├── config_dialog.py    # 设置对话框
 │   ├── delete_dialog.py    # 删除确认 (单 var + 批次级)
-│   └── library_dialog.py   # 资料库跨目录导入
+│   ├── library_dialog.py   # 资料库跨目录导入
+│   └── password_dialog.py  # 加密 ZIP 的密码输入框
 └── docs/
     └── vam_error_log_guide.md  # VaM 游戏报错诊断指南
 ```
@@ -56,9 +57,22 @@ vargo/
 ### 导入
 - 支持文件夹、.var 文件、.zip 压缩包拖拽导入
 - 自动分析依赖关系，增量导入已存在的依赖
-- 支持加密 ZIP 解压
+- 支持加密 ZIP 解压（AES-256 / 传统 ZipCrypto）
+- 解压密码可配置多个，按顺序自动尝试；全部不匹配时弹窗询问，并可记住新密码
+- 解压显示进度，大文件流式写入（不会整包读入内存）
 - 多主 var 项目分组选择
 - 资料库跨目录导入
+
+### 压缩包密码
+资源站的解压密码会随分享批次更换（新密码一般写在「下载地址」目录下的对应 .txt 里）。
+在「⚙ 设置 → 解压密码」中每行填一个密码，导入时会依次尝试；
+遇到新密码时按提示输入并勾选「记住此密码」，程序会自动加入列表最前面。
+
+排查单个压缩包可以运行：
+
+```bash
+python tests/diagnose_zip.py "D:\path\to\pack.zip" --extract
+```
 
 ### 删除
 - 递归传递依赖分析

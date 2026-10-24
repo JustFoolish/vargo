@@ -7,3 +7,5 @@ build/
 dist/
 *.spec
 config.json
+temp_import/
+.pytest_cache/

@@ -367,6 +367,7 @@ class Remover:
             'dependencies': var.dependencies,
             'file_size': var.file_size,
             'modified_at': var.modified_at,
+            'installed_at': var.installed_at,
             'file_path': var.file_path if hasattr(var, 'file_path') and var.file_path else None
         }
 

@@ -34,7 +34,7 @@ try:
 except ImportError:
     HAS_PIL = False
 
-from core.zip_extractor import ZipExtractor
+from core.zip_extractor import ZipExtractor, ZipError
 from core.database import Database
 from core.importer import Importer, ImportResult
 from core.remover import Remover
@@ -45,6 +45,7 @@ from gui.detail_panel import DetailPanel
 from gui.config_dialog import ConfigDialog
 from gui.delete_dialog import DeleteConfirmDialog, BatchDeleteConfirmDialog
 from gui.library_dialog import show_library_dialog
+from gui.password_dialog import ZipPasswordDialog
 
 
 def _get_config_path() -> str:
@@ -120,10 +121,11 @@ class VargoApp:
             except Exception:
                 pass
         self._save_default_config()
-        return {'addon_packages_dir': '', 'db_path': 'vargo.db', 'zip_password': ''}
+        return {'addon_packages_dir': '', 'db_path': 'vargo.db', 'zip_password': '', 'zip_passwords': []}
 
     def _save_default_config(self):
-        default_config = {'addon_packages_dir': '', 'db_path': 'vargo.db', 'zip_password': ''}
+        default_config = {'addon_packages_dir': '', 'db_path': 'vargo.db',
+                          'zip_password': '', 'zip_passwords': []}
         try:
             with open(self.config_path, 'w', encoding='utf-8') as f:
                 json.dump(default_config, f, indent=4, ensure_ascii=False)
@@ -429,7 +431,8 @@ class VargoApp:
                  anchor='w').pack(anchor='w', padx=15, pady=(12, 5))
 
         self.detail_panel = DetailPanel(detail_card, thumb_size=200,
-                                         on_batch_delete=self._delete_batch)
+                                         on_batch_delete=self._delete_batch,
+                                         on_view_batch=self._view_batch)
         self.detail_panel.pack(fill='both', expand=True, padx=10, pady=(0, 10))
 
     def _update_selector_height(self):
@@ -728,7 +731,7 @@ class VargoApp:
              "使用前请务必先点击左上角「⚙ 设置」完成配置！\n"
              "  • AddonPackages 目录：你的 VaM 游戏 var 包所在目录（必填）\n"
              "  • 数据库路径：首次使用自动生成（默认 vargo.db），无需手动配置\n"
-             "  • 解压密码：用于解压加密 .zip 压缩包的密码\n"
+             "  • 解压密码：用于解压加密 .zip 压缩包，可填多个（每行一个）\n"
              "  • 游戏路径：VaM.exe 路径，用于「启动游戏」按钮\n"
              "  • 资料库目录：其他 AddonPackages 目录，用于从中导入 var\n"
              "  • 基于AddonPackages初始化数据库：清空现有数据，重新扫描目录"),
@@ -737,7 +740,7 @@ class VargoApp:
              "  • 拖拽文件夹或 .var/.zip 文件到右侧导入区域\n"
              "  • 点击导入区域，选择文件或文件夹\n"
              "  • 点击「从资料库导入」按钮，从其他 AddonPackages 目录导入\n"
-             "  • 拖拽加密 .zip 压缩包（需在设置中配置解压密码）\n\n"
+             "  • 拖拽加密 .zip 压缩包（会自动尝试设置里的密码，全部不匹配时会弹窗询问）\n\n"
              "导入时会分析所有依赖（dependency），并提示哪些依赖已存在、哪些需要新增。"
              "如果有多个主 var（场景），可以通过标签页切换选择要导入的项目。"),
             ("🔍 搜索与筛选",
@@ -913,29 +916,118 @@ class VargoApp:
             messagebox.showwarning("警告", "请先在设置中配置 AddonPackages 目录", parent=self.root)
             return
 
-        zip_password = self.config.get('zip_password', '')
-        logger.info(f"准备解压ZIP: {zip_path}, 密码: {'已设置' if zip_password else '无'}")
+        logger.info(f"准备解压ZIP: {zip_path}")
 
         # 禁用拖放区域防止重复点击
         self.drop_enabled = False
         self.drop_frame.configure(bg='#404040')
         self.drop_label.configure(fg='#808080')
+        self._show_extract_progress(True, "正在检查压缩包...")
 
-        # 显示解压进度
+        threading.Thread(target=self._zip_worker, args=(zip_path, None, None), daemon=True).start()
+
+    # -------- ZIP 解压流程（支持密码轮换 / 重试） --------
+
+    def _zip_password_candidates(self) -> List[str]:
+        """按顺序返回配置中的解压密码（新密码在前，去重）。"""
+        candidates: List[str] = []
+        values = [self.config.get('zip_password', '')]
+        values += list(self.config.get('zip_passwords') or [])
+        for value in values:
+            if isinstance(value, str) and value and value not in candidates:
+                candidates.append(value)
+        return candidates
+
+    def _save_config_file(self):
+        try:
+            with open(self.config_path, 'w', encoding='utf-8') as f:
+                json.dump(self.config, f, indent=4, ensure_ascii=False)
+        except Exception as exc:
+            logger.warning(f"保存配置失败: {exc}")
+
+    def _remember_zip_password(self, password: str):
+        """记住新密码：写到密码列表最前面，下次自动尝试。"""
+        passwords = [p for p in (self.config.get('zip_passwords') or []) if p != password]
+        passwords.insert(0, password)
+        self.config['zip_passwords'] = passwords
+        self.config['zip_password'] = password
+        self._save_config_file()
+        logger.info("已记住新的解压密码")
+
+    def _zip_worker(self, zip_path: str, password: Optional[str], probe):
+        """后台线程：探测 → 匹配密码 → 流式解压。"""
+        extractor = ZipExtractor()
+        try:
+            if probe is None:
+                probe = extractor.probe(zip_path)
+
+            password_bytes = b''
+            if probe.encrypted:
+                if password:
+                    password_bytes = extractor.resolve_password(zip_path, password, probe)
+                    if password_bytes is None:
+                        self.root.after(0, lambda: self._prompt_zip_password(
+                            zip_path, probe, f'密码「{password}」不正确'))
+                        return
+                else:
+                    found = extractor.find_password(zip_path, self._zip_password_candidates(), probe)
+                    if not found:
+                        self.root.after(0, lambda: self._prompt_zip_password(
+                            zip_path, probe, '配置中的密码都不匹配，请输入新的解压密码'))
+                        return
+                    password, password_bytes = found
+
+            self.root.after(0, lambda: self._show_extract_progress(True, "正在解压ZIP..."))
+            temp_dir = extractor.extract_or_raise(
+                zip_path, password, progress=self._on_zip_progress,
+                probe=probe, password_bytes=password_bytes)
+
+        except ZipError as exc:
+            logger.error(f"ZIP解压失败[{exc.code}]: {exc.message}")
+            msg = exc.message
+            self.root.after(0, lambda: self._on_zip_failed(msg))
+            return
+        except Exception as exc:
+            logger.exception("ZIP解压异常")
+            msg = str(exc)
+            self.root.after(0, lambda: self._on_zip_failed(msg))
+            return
+
+        logger.info(f"ZIP解压成功: {temp_dir}")
+        self.root.after(0, lambda: self._on_zip_extracted(zip_path, temp_dir))
+
+    def _prompt_zip_password(self, zip_path: str, probe, message: str):
+        """主线程：弹出密码输入框，输入后重试。"""
+        self._show_extract_progress(False)
+        self.status_label.config(text="等待输入解压密码...")
+
+        initial = (self._zip_password_candidates() or [''])[0]
+        dialog = ZipPasswordDialog(self.root, os.path.basename(zip_path), self.colors,
+                                   message=message, initial=initial)
+        result = dialog.show()
+        if not result:
+            self.status_label.config(text="")
+            self._reset_drop_zone()
+            return
+
+        password, remember = result
+        if remember:
+            self._remember_zip_password(password)
+
+        self.status_label.config(text="")
         self._show_extract_progress(True, "正在解压ZIP...")
+        threading.Thread(target=self._zip_worker, args=(zip_path, password, probe), daemon=True).start()
 
-        def do_extract():
-            extractor = ZipExtractor(zip_password)
-            success, error, temp_dir = extractor.extract(zip_path, zip_password)
+    def _on_zip_progress(self, done: int, total: int, current: str):
+        percent = int(done * 100 / total) if total else 0
+        text = f"正在解压... {percent}%  ({done / 1048576:.0f}/{total / 1048576:.0f} MB)"
+        self.root.after(0, lambda: self._show_extract_progress(True, text))
 
-            if success:
-                logger.info(f"ZIP解压成功: {temp_dir}")
-                self.root.after(0, lambda: self._on_zip_extracted(zip_path, temp_dir))
-            else:
-                logger.error(f"ZIP解压失败: {error}")
-                self.root.after(0, lambda: self._on_zip_failed(error))
-
-        threading.Thread(target=do_extract, daemon=True).start()
+    def _reset_drop_zone(self):
+        self._show_extract_progress(False)
+        self.drop_enabled = True
+        self.drop_frame.configure(bg=self.colors['drop_zone'])
+        self.drop_label.configure(fg=self.colors['text_secondary'])
 
     def _show_extract_progress(self, show: bool, message: str = ""):
         """在拖放区域显示/隐藏解压进度"""
@@ -964,11 +1056,8 @@ class VargoApp:
         threading.Thread(target=analyze, daemon=True).start()
 
     def _on_zip_failed(self, error: str):
-        self._show_extract_progress(False)
         self.status_label.config(text="")
-        self.drop_enabled = True
-        self.drop_frame.configure(bg=self.colors['drop_zone'])
-        self.drop_label.configure(fg=self.colors['text_secondary'])
+        self._reset_drop_zone()
         messagebox.showerror("解压失败", f"无法解压ZIP文件:\n{error}", parent=self.root)
 
     def _analyze_import(self, import_dir: str):
@@ -1197,7 +1286,7 @@ class VargoApp:
         }
 
         import_record = {
-            'timestamp': None,
+            'timestamp': '(预览-尚未导入)',
             'incremental_deps': [d.name for d in result.incremental_deps]
         }
 
@@ -1252,7 +1341,8 @@ class VargoApp:
         self.status_label.config(text="Importing...")
 
         def do_import():
-            success, msg = self.importer.execute_import(import_dir, result)
+            source_label = getattr(result, '_zip_path', None) or import_dir
+            success, msg = self.importer.execute_import(import_dir, result, source_label=source_label)
             self.root.after(0, lambda: self._on_import_complete(success, msg))
 
         threading.Thread(target=do_import, daemon=True).start()
@@ -1402,8 +1492,10 @@ class VargoApp:
                     batch_vars = self.db.get_batch_vars(batch_id)
                     batch_var_count = sum(1 for r in batch_vars if r.get('exists_in_db'))
 
+            ts = var_info.get('installed_at') if var_info else None
+            ts_display = str(ts).replace('T', ' ')[:19] if ts else None
             self.detail_panel.show(var_info,
-                                   {'timestamp': import_record.timestamp if import_record else None,
+                                   {'timestamp': ts_display,
                                     'incremental_deps': import_record.incremental_deps if import_record else []},
                                    thumb_path, var_file_path,
                                    batch_id=batch_id, batch_var_count=batch_var_count)
@@ -1643,6 +1735,135 @@ class VargoApp:
         dialog = BatchDeleteConfirmDialog(self.root, plan,
                                            on_confirm=on_confirm)
         dialog.show()
+
+    def _view_batch(self, batch_id: str):
+        """查看导入包详情"""
+        batch = self.db.get_batch(batch_id)
+        if not batch:
+            messagebox.showwarning("警告", "批次不存在。", parent=self.root)
+            return
+
+        batch_vars = self.db.get_batch_vars(batch_id)
+        main_vars = [v for v in batch_vars if v['role'] == 'main' and v['exists_in_db']]
+        acc_vars = [v for v in batch_vars if v['role'] == 'accessory' and v['exists_in_db']]
+        deleted_vars = [v for v in batch_vars if not v['exists_in_db']]
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title("导入包详情")
+        dialog.geometry("550x500")
+        dialog.resizable(True, True)
+        dialog.minsize(400, 300)
+        dialog.configure(bg=self.colors['bg_primary'])
+        dialog.transient(self.root)
+        dialog.grab_set()
+
+        dialog.update_idletasks()
+        pw, ph = self.root.winfo_width(), self.root.winfo_height()
+        px, py = self.root.winfo_x(), self.root.winfo_y()
+        dialog.geometry(f"550x500+{px + (pw - 550) // 2}+{py + (ph - 500) // 2}")
+
+        # 批次基本信息
+        info_frame = tk.Frame(dialog, bg=self.colors['bg_card'])
+        info_frame.pack(fill='x', padx=15, pady=(12, 5))
+
+        imported_at = batch.get('imported_at', '')
+        if imported_at:
+            imported_at = imported_at.replace('T', ' ')[:19]  # ISO → YYYY-MM-DD HH:MM:SS
+
+        info_lines = [
+            f"批次 ID: {batch['batch_id']}",
+            f"来源路径: {batch['source_path']}",
+            f"来源类型: {batch['source_type']}",
+            f"导入时间: {imported_at}",
+            f"创建者: {batch.get('creator', 'N/A')}",
+        ]
+        for line in info_lines:
+            tk.Label(info_frame, text=line, bg=self.colors['bg_card'],
+                     fg=self.colors['text_primary'], font=('Segoe UI', 10),
+                     anchor='w').pack(anchor='w', pady=1)
+
+        # 提示
+        tk.Label(dialog, text="双击可跳转查看 Var 详情",
+                 bg=self.colors['bg_primary'], fg=self.colors['text_secondary'],
+                 font=('Segoe UI', 9)).pack(anchor='w', padx=15, pady=(8, 4))
+
+        # 可滚动 Canvas 列表
+        list_frame = tk.Frame(dialog, bg=self.colors['bg_secondary'])
+        list_frame.pack(fill='both', expand=True, padx=15, pady=(0, 10))
+
+        canvas = tk.Canvas(list_frame, bg=self.colors['bg_secondary'],
+                           highlightthickness=0, relief='flat')
+        scrollbar = tk.Scrollbar(list_frame, orient='vertical', command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side='right', fill='y')
+        canvas.pack(side='left', fill='both', expand=True)
+
+        container = tk.Frame(canvas, bg=self.colors['bg_secondary'])
+        canvas.create_window((0, 0), window=container, anchor='nw')
+        container.bind('<Configure>', lambda e: canvas.configure(
+            scrollregion=canvas.bbox('all')))
+        canvas.bind('<MouseWheel>', lambda e: canvas.yview_scroll(
+            int(-1 * (e.delta / 120)), 'units'))
+
+        def section_header(title, count, color):
+            h = tk.Frame(container, bg=self.colors['bg_secondary'])
+            h.pack(fill='x', pady=(8, 2))
+            tk.Label(h, text=f"{title} ({count} 个)", bg=self.colors['bg_secondary'],
+                     fg=color, font=('Segoe UI', 9, 'bold'), anchor='w').pack(padx=8)
+
+        def make_row(v, exists):
+            row = tk.Frame(container, bg=self.colors['bg_card'])
+            row.pack(fill='x', pady=1)
+
+            role_tag = '★ 主' if v['role'] == 'main' else '  附属'
+            creator = v.get('creator', '')
+            text = f"{role_tag}  {v['var_name']}"
+            if not exists:
+                text += '  [已删除]'
+
+            fg = self.colors['accent_orange'] if v['role'] == 'main' else self.colors['accent_blue']
+            if not exists:
+                fg = self.colors['text_muted']
+
+            lbl = tk.Label(row, text=text, bg=self.colors['bg_card'], fg=fg,
+                           font=('Segoe UI', 10), anchor='w', padx=12, pady=6)
+            lbl.pack(fill='x')
+
+            if exists:
+                row.bind('<Enter>', lambda e, r=row, l=lbl: (
+                    r.configure(bg=self.colors['selected_hover']),
+                    l.configure(bg=self.colors['selected_hover'])))
+                row.bind('<Leave>', lambda e, r=row, l=lbl: (
+                    r.configure(bg=self.colors['bg_card']),
+                    l.configure(bg=self.colors['bg_card'])))
+                for widget in (row, lbl):
+                    widget.bind('<Double-Button-1>', lambda e, n=v['var_name']:
+                        self._navigate_to_var(n))
+                    widget.bind('<Button-1>', lambda e, n=v['var_name']:
+                        self._navigate_to_var(n))
+            else:
+                row.bind('<Button-1>', lambda e: None)
+
+        if main_vars:
+            section_header('★ 主要 Var', len(main_vars), self.colors['accent_orange'])
+            for v in main_vars:
+                make_row(v, True)
+        if acc_vars:
+            section_header('  附属 Var', len(acc_vars), self.colors['accent_blue'])
+            for v in acc_vars:
+                make_row(v, True)
+        if deleted_vars:
+            section_header('✗ 已删除', len(deleted_vars), self.colors['text_muted'])
+            for v in deleted_vars:
+                make_row(v, False)
+
+        close_btn = tk.Label(dialog, text='关闭', bg='#3498db', fg='#ffffff',
+                             font=('Segoe UI', 10, 'bold'), padx=20, pady=6,
+                             cursor='hand1')
+        close_btn.pack(pady=(0, 12))
+        close_btn.bind('<Button-1>', lambda e: dialog.destroy())
+        close_btn.bind('<Enter>', lambda e: close_btn.configure(bg='#2980b9'))
+        close_btn.bind('<Leave>', lambda e: close_btn.configure(bg='#3498db'))
 
     def _delete_var_directly(self, var_name: str):
         addon_dir = self.config.get('addon_packages_dir', '')

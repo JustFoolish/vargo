@@ -1,7 +1,7 @@
 import json
 import os
 from pathlib import Path
-from tkinter import Toplevel, Label, Entry, Button, messagebox, filedialog, Frame
+from tkinter import Toplevel, Label, Entry, Button, messagebox, filedialog, Frame, Text
 
 
 class ConfigDialog:
@@ -24,7 +24,7 @@ class ConfigDialog:
 
         self.dialog = Toplevel(parent)
         self.dialog.title("设置")
-        self.dialog.geometry("600x450")
+        self.dialog.geometry("600x520")
         self.dialog.resizable(False, False)
         self.dialog.transient(parent)
         self.dialog.grab_set()
@@ -33,7 +33,7 @@ class ConfigDialog:
         # 窗口居中
         self.dialog.update_idletasks()
         pw, ph = parent.winfo_width(), parent.winfo_height()
-        dw, dh = 600, 450
+        dw, dh = 600, 520
         px, py = parent.winfo_x(), parent.winfo_y()
         self.dialog.geometry(f"{dw}x{dh}+{px + (pw - dw) // 2}+{py + (ph - dh) // 2}")
 
@@ -61,6 +61,22 @@ class ConfigDialog:
         except Exception as e:
             messagebox.showerror("错误", f"保存配置失败: {e}", parent=self.parent)
             return False
+
+    def _password_list(self) -> list:
+        values = []
+        primary = self.config.get('zip_password', '')
+        if primary:
+            values.append(primary)
+        for password in (self.config.get('zip_passwords') or []):
+            if isinstance(password, str) and password and password not in values:
+                values.append(password)
+        return values
+
+    def _read_passwords(self) -> list:
+        if not hasattr(self, 'zip_password_text'):
+            return self._password_list()
+        lines = [line.strip() for line in self.zip_password_text.get('1.0', 'end').splitlines()]
+        return [line for line in lines if line]
 
     def _create_widgets(self):
         title_label = Label(self.dialog, text="⚙ 设置", bg=self.colors['bg_primary'],
@@ -95,14 +111,14 @@ class ConfigDialog:
         row2 = Frame(content, bg=self.colors['bg_primary'])
         row2.pack(fill='x', pady=8)
         Label(row2, text="解压密码:", bg=self.colors['bg_primary'],
-              fg=self.colors['text_secondary'], font=('Segoe UI', 10), width=20, anchor='w').pack(side='left')
-        self.zip_password_var = Entry(row2, font=('Segoe UI', 10), bg=self.colors['bg_secondary'],
+              fg=self.colors['text_secondary'], font=('Segoe UI', 10), width=20, anchor='w').pack(side='left', anchor='n')
+        self.zip_password_text = Text(row2, height=3, font=('Segoe UI', 10), bg=self.colors['bg_secondary'],
                                       fg=self.colors['text_primary'], insertbackground=self.colors['text_primary'],
-                                      relief='flat', bd=0, width=35, show='●')
-        self.zip_password_var.pack(side='left', fill='x', expand=True, padx=(0, 10))
-        self.zip_password_var.insert(0, self.config.get('zip_password', ''))
-        Label(row2, text="（解压.zip压缩包用）", bg=self.colors['bg_primary'],
-              fg=self.colors['text_secondary'], font=('Segoe UI', 8)).pack(side='left')
+                                      relief='flat', bd=0, width=35, wrap='none')
+        self.zip_password_text.pack(side='left', fill='x', expand=True, padx=(0, 10))
+        self.zip_password_text.insert('1.0', '\n'.join(self._password_list()))
+        Label(row2, text="（每行一个，\n按顺序尝试）", bg=self.colors['bg_primary'],
+              fg=self.colors['text_secondary'], font=('Segoe UI', 8), justify='left').pack(side='left', anchor='n')
 
         row3 = Frame(content, bg=self.colors['bg_primary'])
         row3.pack(fill='x', pady=8)
@@ -191,7 +207,7 @@ class ConfigDialog:
     def _save(self):
         addon_dir = self.addon_dir_var.get().strip()
         db_path = self.db_path_var.get().strip()
-        zip_password = self.zip_password_var.get()
+        passwords = self._read_passwords()
 
         if not addon_dir:
             messagebox.showwarning("警告", "请指定 AddonPackages 目录", parent=self.parent)
@@ -203,7 +219,8 @@ class ConfigDialog:
 
         self.config['addon_packages_dir'] = addon_dir
         self.config['db_path'] = db_path
-        self.config['zip_password'] = zip_password
+        self.config['zip_passwords'] = passwords
+        self.config['zip_password'] = passwords[0] if passwords else ''
         self.config['game_exe'] = self.game_exe_var.get().strip()
         library_dir = self.library_dir_var.get().strip()
         self.config['library_dirs'] = [library_dir] if library_dir else []
@@ -222,8 +239,9 @@ class ConfigDialog:
         db_path = self.db_path_var.get().strip()
         self.config['addon_packages_dir'] = addon_dir
         self.config['db_path'] = db_path
-        zip_password = self.zip_password_var.get()
-        self.config['zip_password'] = zip_password
+        passwords = self._read_passwords()
+        self.config['zip_passwords'] = passwords
+        self.config['zip_password'] = passwords[0] if passwords else ''
         self.config['game_exe'] = self.game_exe_var.get().strip()
         library_dir = self.library_dir_var.get().strip()
         self.config['library_dirs'] = [library_dir] if library_dir else []

@@ -1,13 +1,40 @@
 import os
-from tkinter import Frame, Label, Text, Scrollbar
+from tkinter import Frame, Label, Text, Scrollbar, Toplevel
+
+
+class _Tooltip:
+    """ponytail: 最小悬浮提示，tkinter 没有原生的"""
+    def __init__(self, widget, text):
+        self.widget = widget
+        self.text = text
+        self._tip = None
+        widget.bind('<Enter>', self._show)
+        widget.bind('<Leave>', self._hide)
+
+    def _show(self, e):
+        if self._tip:
+            return
+        x = self.widget.winfo_rootx() + self.widget.winfo_width() // 2
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self._tip = Toplevel(self.widget)
+        self._tip.wm_overrideredirect(True)
+        self._tip.wm_geometry(f"+{x}+{y}")
+        Label(self._tip, text=self.text, bg='#ffffdd', fg='#333333',
+              font=('Segoe UI', 8), padx=6, pady=2, relief='solid', bd=1).pack()
+
+    def _hide(self, e):
+        if self._tip:
+            self._tip.destroy()
+            self._tip = None
 
 
 class DetailPanel(Frame):
-    def __init__(self, parent, thumb_size: int = 200, on_batch_delete=None):
+    def __init__(self, parent, thumb_size: int = 200, on_batch_delete=None, on_view_batch=None):
         super().__init__(parent, bg='#2d3f54')
         self.thumb_size = thumb_size
         self.thumbnail_cache = {}
         self.on_batch_delete = on_batch_delete
+        self.on_view_batch = on_view_batch
         self._current_batch_id: str = None
         self._setup_ui()
 
@@ -64,6 +91,14 @@ class DetailPanel(Frame):
                                   fg='#f39c12', font=('Segoe UI', 9, 'bold'), anchor='w')
         self.batch_label.pack(side='left')
 
+        self.batch_view_btn = Label(self.batch_frame, text='查看导入包',
+                                     bg='#3498db', fg='#ffffff',
+                                     font=('Segoe UI', 8, 'bold'),
+                                     padx=8, pady=2, cursor='hand1')
+        self.batch_view_btn.bind('<Button-1>', lambda e: self._on_view_batch_click())
+        self.batch_view_btn.bind('<Enter>', lambda e: self.batch_view_btn.configure(bg='#2980b9'))
+        self.batch_view_btn.bind('<Leave>', lambda e: self.batch_view_btn.configure(bg='#3498db'))
+
         self.batch_delete_btn = Label(self.batch_frame, text='溯源删除',
                                        bg='#e74c3c', fg='#ffffff',
                                        font=('Segoe UI', 8, 'bold'),
@@ -71,6 +106,9 @@ class DetailPanel(Frame):
         self.batch_delete_btn.bind('<Button-1>', lambda e: self._on_batch_delete_click())
         self.batch_delete_btn.bind('<Enter>', lambda e: self.batch_delete_btn.configure(bg='#c0392b'))
         self.batch_delete_btn.bind('<Leave>', lambda e: self.batch_delete_btn.configure(bg='#e74c3c'))
+
+        _Tooltip(self.batch_view_btn, '查看此批次导入的所有 Var 文件详情')
+        _Tooltip(self.batch_delete_btn, '按导入批次删除：撤销本次导入的所有 Var 文件，保护被其他场景引用的 Var')
 
         self.batch_frame.grid_remove()  # 默认隐藏
 
@@ -158,7 +196,7 @@ class DetailPanel(Frame):
         self.modified_label.config(text=f"📅 修改时间: {modified_str}")
 
         if import_record:
-            self.import_time_label.config(text=f"📥 导入时间: {import_record.get('timestamp', 'N/A')}")
+            self.import_time_label.config(text=f"📥 导入时间: {import_record.get('timestamp') or 'N/A'}")
             incr_deps = import_record.get('incremental_deps', [])
             if incr_deps:
                 self.incr_text.config(state='normal')
@@ -182,6 +220,7 @@ class DetailPanel(Frame):
         if batch_id and batch_var_count > 0:
             short_id = batch_id[:10] + '...' if len(batch_id) > 13 else batch_id
             self.batch_label.config(text=f"📦 资料包批次: {short_id} ({batch_var_count} 个 var)")
+            self.batch_view_btn.pack(side='right', padx=(0, 4))
             self.batch_delete_btn.pack(side='right')
             self.batch_frame.grid()
         else:
@@ -320,3 +359,7 @@ class DetailPanel(Frame):
     def _on_batch_delete_click(self):
         if self.on_batch_delete and self._current_batch_id:
             self.on_batch_delete(self._current_batch_id)
+
+    def _on_view_batch_click(self):
+        if self.on_view_batch and self._current_batch_id:
+            self.on_view_batch(self._current_batch_id)
