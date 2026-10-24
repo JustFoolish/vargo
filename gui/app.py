@@ -93,6 +93,7 @@ class VargoApp:
 
         self.current_import_result: Optional[ImportResult] = None
         self.current_import_dir: Optional[str] = None
+        self._import_missing_fills: dict = {}
         self.is_scanning = False
         self.scan_cancelled = False
 
@@ -384,6 +385,11 @@ class VargoApp:
 
         self.import_body = tk.Frame(import_card, bg=self.colors['bg_card'])
         self.import_body.pack(fill='both', expand=True)
+
+        self.import_recommend_label = tk.Label(
+            self.import_body, text="", bg=self.colors['bg_card'],
+            fg=self.colors['accent_green'], font=('Segoe UI', 9, 'bold'),
+            anchor='w', justify='left', wraplength=640)
 
         self.drop_frame = tk.Frame(self.import_body, bg=self.colors['drop_zone'], relief='solid', bd=2)
         self.drop_frame.pack(fill='x', padx=15, pady=10)
@@ -1072,12 +1078,20 @@ class VargoApp:
             elif path.endswith('.var'):
                 self._analyze_single_var(path)
 
+    def _reset_import_recommendation(self):
+        self._import_missing_fills = {}
+        try:
+            self.import_recommend_label.pack_forget()
+        except Exception:
+            pass
+
     def _import_zip(self, zip_path: str):
         """导入ZIP压缩包"""
         if not self.importer:
             messagebox.showwarning("警告", "请先在设置中配置 AddonPackages 目录", parent=self.root)
             return
 
+        self._reset_import_recommendation()
         logger.info(f"准备解压ZIP: {zip_path}")
 
         # 禁用拖放区域防止重复点击
@@ -1227,6 +1241,7 @@ class VargoApp:
             messagebox.showwarning("警告", "请先在设置中配置 AddonPackages 目录", parent=self.root)
             return
 
+        self._reset_import_recommendation()
         self.status_label.config(text="正在分析...")
         self.current_import_dir = import_dir
 
@@ -1243,6 +1258,7 @@ class VargoApp:
             messagebox.showwarning("警告", "请先在设置中配置 AddonPackages 目录", parent=self.root)
             return
 
+        self._reset_import_recommendation()
         self.status_label.config(text="正在分析...")
         self.current_import_dir = var_path
 
@@ -1264,6 +1280,24 @@ class VargoApp:
         self.current_import_result = result
         self.import_preview_frame.pack(fill='x', padx=15, pady=(0, 10))
         self.import_btn.config(state='normal')
+
+        # 找出本包能补齐的"库内缺失依赖"
+        try:
+            self._import_missing_fills = self.importer.find_missing_fills(result) if self.importer else {}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"缺失依赖推荐分析失败: {exc}")
+            self._import_missing_fills = {}
+        if self._import_missing_fills:
+            self.status_label.config(
+                text=f"★ 本包可补齐 {len(self._import_missing_fills)} 个缺失依赖，推荐导入")
+            self.import_recommend_label.config(
+                text=f"★ 推荐导入：本包包含 {len(self._import_missing_fills)} 个"
+                     f"库内缺失依赖，导入后可修复相关场景")
+            self.import_recommend_label.pack(fill='x', padx=15, pady=(6, 0),
+                                             before=self.drop_frame)
+        else:
+            self.status_label.config(text="")
+            self.import_recommend_label.pack_forget()
 
         # 无论只有一个还是多个主var，都显示选中var的详情（第一个）
         self.root.after(100, self._show_import_detail)
@@ -1304,6 +1338,20 @@ class VargoApp:
             creator_lbl.pack(side='left')
             children.append(creator_lbl)
             creator_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
+
+            fill = self._import_missing_fills.get(var.name)
+            if fill:
+                dependers = sorted({d for d, _ in fill})
+                rec_text = f" ★ 推荐（补齐 {len(fill)} 个缺失依赖"
+                if dependers:
+                    rec_text += f"，{dependers[0]} 等需要"
+                rec_text += "）"
+                rec_lbl = tk.Label(frame, text=rec_text, bg=self.colors['bg_secondary'],
+                                   fg=self.colors['accent_green'],
+                                   font=('Segoe UI', 9, 'bold'))
+                rec_lbl.pack(side='left')
+                children.append(rec_lbl)
+                rec_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
 
             # EXISTS标签（红色）
             if is_exists:
@@ -1382,6 +1430,18 @@ class VargoApp:
         main_var = result.selected_main_var
 
         preview_lines = []
+        fills = getattr(self, '_import_missing_fills', {})
+        if fills:
+            preview_lines.append(f"★ 推荐导入：本包可补齐 {len(fills)} 个库内缺失依赖")
+            for candidate, pairs in list(fills.items())[:10]:
+                dependers = sorted({depender for depender, _ in pairs})
+                more = f" 等 {len(dependers)} 个" if len(dependers) > 3 else ''
+                preview_lines.append(
+                    f"  ★ {candidate}  ← 被 {', '.join(dependers[:3])}{more} 需要")
+            if len(fills) > 10:
+                preview_lines.append(f"  ... 共 {len(fills)} 个")
+            preview_lines.append("")
+
         # 来源文件名
         if result.source_name:
             preview_lines.append(f"Source: {result.source_name}")
@@ -1405,7 +1465,8 @@ class VargoApp:
         for dep in result.all_dependencies:
             vt = result.var_types.get(dep.name)
             type_tag = f"[{vt.value}]" if vt else ""
-            preview_lines.append(f"  {type_tag} {dep.name}")
+            marker = "★ " if dep.name in fills else ""
+            preview_lines.append(f"  {marker}{type_tag} {dep.name}")
 
         if result.existing_deps:
             preview_lines.append("")
@@ -1424,11 +1485,14 @@ class VargoApp:
         self.preview_text.config(state='normal')
         self.preview_text.delete('1.0', 'end')
         for line in preview_lines:
-            if '⚠️' in line:
+            if '★' in line:
+                self.preview_text.insert('end', line + '\n', 'recommend')
+            elif '⚠️' in line:
                 self.preview_text.insert('end', line + '\n', 'warning')
             else:
                 self.preview_text.insert('end', line + '\n')
         self.preview_text.tag_config('warning', foreground=self.colors['accent_orange'])
+        self.preview_text.tag_config('recommend', foreground=self.colors['accent_green'])
         self.preview_text.config(state='disabled')
 
     def _show_import_detail(self):
@@ -1442,7 +1506,9 @@ class VargoApp:
             'name': main_var.name,
             'creator': main_var.creator,
             'package_name': main_var.package_name,
-            'dependencies': [d.name for d in result.all_dependencies],
+            'var_type': result.var_types.get(main_var.name),
+            'dependencies': [{'name': d.name, 'exists': True, 'resolved': d.name}
+                             for d in result.all_dependencies],
             'file_size': getattr(main_var, 'file_size', 0) or 0,
             'modified_at': getattr(main_var, 'modified_at', None)
         }
@@ -1454,7 +1520,8 @@ class VargoApp:
 
         var_file_path = result.selected_main_var_path
 
-        self.detail_panel.show(var_info, import_record, var_file_path=var_file_path)
+        self.detail_panel.show(var_info, import_record, var_file_path=var_file_path,
+                               dependency_details=var_info['dependencies'])
 
         # 确保窗口足够高以显示详情图片
         self.root.update_idletasks()
@@ -1587,6 +1654,7 @@ class VargoApp:
         self.import_preview_frame.pack_forget()
         self.var_selector_frame.pack_forget()
         self.import_btn.config(state='disabled')
+        self._reset_import_recommendation()
         self.current_import_result = None
         self.current_import_dir = None
         self.drop_enabled = True

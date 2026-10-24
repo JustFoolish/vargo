@@ -1,10 +1,13 @@
 import os
 import shutil
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from core import versioning
 from core.database import Database
+from core.library import LibraryIndex
 from core.var_parser import VarParser, VarParseError
 from models import VarInfo, ImportRecord, DependencyEdge, VarType
 
@@ -357,6 +360,42 @@ class Importer:
                 except Exception:
                     pass
             return False, f"导入失败: {str(e)}"
+
+    # ============================================================
+    # 缺失依赖推荐
+    # ============================================================
+
+    def find_missing_fills(self, result: 'ImportResult') -> Dict[str, List[Tuple[str, str]]]:
+        """找出本次导入包中能补齐库内"缺失依赖"的 var。
+
+        返回: {候选 var 名: [(缺失它的已安装 var 名, 依赖声明), ...]}
+        用于在导入预览里标记"推荐导入"。
+        """
+        index = LibraryIndex.build(self.database, self.addon_packages_dir)
+        installed = index.installed_names
+        missing: List[Tuple[str, str]] = []
+        for var_name in installed:
+            for dep in index.requirements_of(var_name):
+                if not index.satisfied(dep, installed):
+                    missing.append((var_name, dep))
+        if not missing:
+            return {}
+
+        candidates: Set[str] = {var.name for var in result.main_vars}
+        candidates |= {var.name for var in result.all_dependencies}
+        if not candidates:
+            return {}
+
+        by_base: Dict[str, List[str]] = defaultdict(list)
+        for candidate in candidates:
+            by_base[versioning.base_name(candidate).lower()].append(candidate)
+
+        fills: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+        for depender, dep in missing:
+            for candidate in by_base.get(versioning.base_name(dep).lower(), ()):
+                if versioning.dep_satisfied_by(dep, candidate):
+                    fills[candidate].append((depender, dep))
+        return dict(fills)
 
     # ============================================================
     # 辅助方法
