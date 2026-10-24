@@ -540,6 +540,25 @@ class Database:
             conn.execute("DELETE FROM content_refs")
             conn.execute("DELETE FROM content_scan")
 
+    def prune_orphan_rows(self) -> int:
+        """清理"依赖者已不存在"的残留行（保持依赖图与 var 表一致）。
+
+        - 依赖者已被删除的 dependency_graph 边
+        - 依赖者已被删除的 content_refs / content_scan
+        指向缺失包的边会保留（依赖声明仍然存在）。
+        """
+        with self._get_connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM dependency_graph WHERE depender NOT IN (SELECT name FROM vars)"
+            )
+            conn.execute(
+                "DELETE FROM content_refs WHERE depender NOT IN (SELECT name FROM vars)"
+            )
+            conn.execute(
+                "DELETE FROM content_scan WHERE var_name NOT IN (SELECT name FROM vars)"
+            )
+            return cursor.rowcount
+
     # ============================================================
     # 维护操作
     # ============================================================

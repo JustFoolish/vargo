@@ -122,9 +122,8 @@ class Remover:
                 return False, fresh.blocked_reason
 
             index = self._get_index()
-            files_to_delete: List[Tuple[str, int]] = []
+            planned: List[Tuple[str, Optional[str], int]] = []  # (var, 文件, 大小)
             not_found: List[str] = []
-            errors: List[str] = []
 
             main_package = index.packages.get(main_var_name)
             main_file = main_package.path if main_package else None
@@ -133,8 +132,9 @@ class Remover:
                 if record and record.file_path and os.path.exists(record.file_path):
                     main_file = record.file_path
             if main_file and os.path.exists(main_file):
-                files_to_delete.append((main_file, os.path.getsize(main_file)))
+                planned.append((main_var_name, main_file, os.path.getsize(main_file)))
             else:
+                planned.append((main_var_name, None, 0))
                 not_found.append(main_var_name)
 
             for dep in fresh.deletable_deps:
@@ -145,27 +145,29 @@ class Remover:
                     if record and record.file_path and os.path.exists(record.file_path):
                         dep_file = record.file_path
                 if dep_file and os.path.exists(dep_file):
-                    files_to_delete.append((dep_file, os.path.getsize(dep_file)))
+                    planned.append((dep, dep_file, os.path.getsize(dep_file)))
                 else:
+                    planned.append((dep, None, 0))
                     not_found.append(dep)
 
-            main_thumb = os.path.join(self.thumbnail_dir, main_var_name + '.thumb.jpg')
-            if os.path.exists(main_thumb):
-                os.remove(main_thumb)
-
-            for file_path, _ in files_to_delete:
+            # 先删文件；只有确实删掉（或文件本来就不存在）的 var 才清数据库记录。
+            # 否则会出现"删除失败 → 记录没了 → 下次 reconcile 又当新文件加回来"。
+            removed_vars: List[str] = []
+            locked: List[Tuple[str, str]] = []
+            for var_name, file_path, _ in planned:
+                if not file_path:
+                    removed_vars.append(var_name)
+                    continue
                 try:
                     os.remove(file_path)
+                    removed_vars.append(var_name)
                 except Exception as exc:  # noqa: BLE001
-                    errors.append(f'删除文件失败 {file_path}: {exc}')
+                    locked.append((var_name, str(exc)))
 
-            # 数据库记录（幽灵记录在这里也会被清掉）
-            self.database.remove_var(main_var_name)
-            self.database.remove_dependencies_for(main_var_name)
-            for dep in fresh.deletable_deps:
-                self.database.remove_var(dep)
-                self.database.remove_dependencies_for(dep)
-                thumb = os.path.join(self.thumbnail_dir, dep + '.thumb.jpg')
+            for var_name in removed_vars:
+                self.database.remove_var(var_name)
+                self.database.remove_dependencies_for(var_name)
+                thumb = os.path.join(self.thumbnail_dir, var_name + '.thumb.jpg')
                 if os.path.exists(thumb):
                     try:
                         os.remove(thumb)
@@ -174,18 +176,25 @@ class Remover:
 
             self.invalidate()
 
-            total_size = sum(size for _, size in files_to_delete)
+            total_size = sum(size for _, _, size in planned)
+            if locked:
+                names = '、'.join(name for name, _ in locked[:5])
+                more = f' 等 {len(locked)} 个' if len(locked) > 5 else ''
+                msg = f'部分文件删除失败（可能正被 VaM 占用）：{names}{more}'
+                msg += '\n这些 var 已保留在库中，文件没有删除，不会出现"删了又复活"。'
+                if removed_vars:
+                    msg += f'\n本次已成功删除 {len(removed_vars)} 个 var'
+                return False, msg
+
             msg = f'成功删除 {main_var_name}'
-            if len(files_to_delete) > 1:
-                msg += f' 及 {len(files_to_delete) - 1} 个独立依赖 (共{self._format_size(total_size)})'
-            elif files_to_delete:
+            if len(removed_vars) > 1:
+                msg += f' 及 {len(removed_vars) - 1} 个独立依赖 (共{self._format_size(total_size)})'
+            elif total_size:
                 msg += f' (共{self._format_size(total_size)})'
             if fresh.protected_deps:
                 msg += f'\n已保留 {len(fresh.protected_deps)} 个仍被其他 var 需要的依赖'
             if not_found and fresh.missing_file:
                 msg += '\n该 var 文件已不存在，仅清理了数据库记录'
-            if errors:
-                msg += f'\n错误: {"; ".join(errors)}'
             return True, msg
 
         except Exception as exc:  # noqa: BLE001
@@ -241,9 +250,8 @@ class Remover:
                 return False, '批次不存在或没有可删除的 var'
 
             index = self._get_index()
-            files_to_delete: List[Tuple[str, int]] = []
+            planned: List[Tuple[str, Optional[str], int]] = []
             not_found: List[str] = []
-            errors: List[str] = []
 
             for var_name in fresh.deletable_vars:
                 package = index.packages.get(var_name)
@@ -253,17 +261,24 @@ class Remover:
                     if record and record.file_path and os.path.exists(record.file_path):
                         file_path = record.file_path
                 if file_path and os.path.exists(file_path):
-                    files_to_delete.append((file_path, os.path.getsize(file_path)))
+                    planned.append((var_name, file_path, os.path.getsize(file_path)))
                 else:
+                    planned.append((var_name, None, 0))
                     not_found.append(var_name)
 
-            for file_path, _ in files_to_delete:
+            removed_vars: List[str] = []
+            locked: List[Tuple[str, str]] = []
+            for var_name, file_path, _ in planned:
+                if not file_path:
+                    removed_vars.append(var_name)
+                    continue
                 try:
                     os.remove(file_path)
+                    removed_vars.append(var_name)
                 except Exception as exc:  # noqa: BLE001
-                    errors.append(f'删除文件失败 {file_path}: {exc}')
+                    locked.append((var_name, str(exc)))
 
-            for var_name in fresh.deletable_vars:
+            for var_name in removed_vars:
                 thumb = os.path.join(self.thumbnail_dir, var_name + '.thumb.jpg')
                 if os.path.exists(thumb):
                     try:
@@ -275,15 +290,24 @@ class Remover:
 
             self.invalidate()
 
-            total_size = sum(size for _, size in files_to_delete)
+            total_size = sum(size for _, _, size in planned)
+            if locked:
+                names = '、'.join(name for name, _ in locked[:5])
+                more = f' 等 {len(locked)} 个' if len(locked) > 5 else ''
+                msg = f'部分文件删除失败（可能正被 VaM 占用）：{names}{more}'
+                msg += '\n这些 var 已保留在库中，文件没有删除，不会出现"删了又复活"。'
+                if removed_vars:
+                    msg += f'\n本批次已成功删除 {len(removed_vars)} 个 var'
+                if fresh.protected_vars:
+                    msg += f'\n另有 {len(fresh.protected_vars)} 个 var 受保护未删除'
+                return False, msg
+
             parts = ['批次删除完成',
-                     f'已删除 {len(fresh.deletable_vars)} 个 var (共{self._format_size(total_size)})']
+                     f'已删除 {len(removed_vars)} 个 var (共{self._format_size(total_size)})']
             if fresh.protected_vars:
                 parts.append(f'已保护 {len(fresh.protected_vars)} 个 var（仍被其他 var 依赖）')
-            if not_found and len(not_found) < len(fresh.deletable_vars):
+            if not_found and len(not_found) < len(planned):
                 parts.append(f'文件未找到: {", ".join(not_found[:5])}')
-            if errors:
-                parts.append(f'错误: {"; ".join(errors[:3])}')
             return True, '\n'.join(parts)
 
         except Exception as exc:  # noqa: BLE001

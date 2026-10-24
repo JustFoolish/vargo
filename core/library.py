@@ -46,13 +46,16 @@ class SafetyPlan:
 class LibraryIndex:
     def __init__(self, packages: Dict[str, Package], ghosts: List[str],
                  unscanned: List[str], parse_errors: List[str] = None,
-                 content_scanned: int = 0, content_total: int = 0):
+                 content_scanned: int = 0, content_total: int = 0,
+                 duplicate_records: List[Tuple[str, str]] = None):
         self.packages = packages
         self.ghosts = ghosts
         self.unscanned = unscanned
         self.parse_errors = parse_errors or []
         self.content_scanned = content_scanned
         self.content_total = content_total
+        #: 同一文件对应多条数据库记录：(保留的名字, 丢弃的名字)
+        self.duplicate_records = duplicate_records or []
         self.by_base: Dict[str, List[str]] = {}
         for package in packages.values():
             self.by_base.setdefault(versioning.base_name(package.name).lower(), []).append(package.name)
@@ -72,6 +75,7 @@ class LibraryIndex:
         ghosts: List[str] = []
         unscanned: List[str] = []
         parse_errors: List[str] = []
+        duplicate_records: List[Tuple[str, str]] = []
         known_files = set()
 
         content_map: Dict[str, set] = {}
@@ -81,15 +85,27 @@ class LibraryIndex:
         except Exception:  # noqa: BLE001 - 旧数据库没有表时降级为仅 meta 依赖
             content_map = {}
 
+        # 同一路径可能有多条数据库记录（历史导入/改名造成），按路径去重，
+        # 优先保留与文件名一致的记录（VaM 的包标识来自文件名）
+        by_path: Dict[str, List] = {}
         for var in database.get_all_vars():
             path = var.file_path
-            if path and os.path.exists(path):
-                packages[var.name] = Package(
-                    var.name, path, list(var.dependencies or []),
-                    sorted(content_map.get(var.name, ())), in_db=True)
-                known_files.add(os.path.normcase(os.path.abspath(path)))
-            else:
+            if not (path and os.path.exists(path)):
                 ghosts.append(var.name)
+                continue
+            key = os.path.normcase(os.path.abspath(path))
+            by_path.setdefault(key, []).append(var)
+
+        for key, records in by_path.items():
+            stem = os.path.basename(key)[:-4].lower()
+            chosen = next((v for v in records if v.name.lower() == stem), records[0])
+            for other in records:
+                if other.name != chosen.name:
+                    duplicate_records.append((chosen.name, other.name))
+            packages[chosen.name] = Package(
+                chosen.name, chosen.file_path, list(chosen.dependencies or []),
+                sorted(content_map.get(chosen.name, ())), in_db=True)
+            known_files.add(key)
 
         if addon_packages_dir and os.path.isdir(addon_packages_dir):
             for filename in os.listdir(addon_packages_dir):
@@ -116,7 +132,8 @@ class LibraryIndex:
         states = database.get_content_scan_states()
         content_scanned = sum(1 for name in packages if name in states)
         return cls(packages, ghosts, unscanned, parse_errors,
-                   content_scanned=content_scanned, content_total=len(packages))
+                   content_scanned=content_scanned, content_total=len(packages),
+                   duplicate_records=duplicate_records)
 
     # ------------------------------------------------------------------
     # 查询

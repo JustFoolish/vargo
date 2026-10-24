@@ -1,3 +1,4 @@
+import logging
 import os
 from datetime import datetime
 from typing import List, Tuple, Optional, Dict, Any
@@ -6,6 +7,8 @@ import zipfile
 from core.database import Database
 from core.var_parser import VarParser, VarParseError
 from models import VarInfo, DependencyEdge
+
+logger = logging.getLogger(__name__)
 
 
 class Scanner:
@@ -96,7 +99,32 @@ class Scanner:
             existing_names.add(var_info.name.lower())
             added.append(var_info.name)
 
+        removed_thumbs = self._cleanup_orphan_thumbnails()
+        pruned_edges = self.database.prune_orphan_rows()
+        if removed_thumbs or pruned_edges:
+            logger.info('清理残留: 孤儿缩略图 %d 个, 失效依赖边 %d 条',
+                        removed_thumbs, pruned_edges)
+
         return removed, added, errors
+
+    def _cleanup_orphan_thumbnails(self) -> int:
+        """删除没有对应 var 的缩略图（幽灵记录 / 已删除 var 留下的）。"""
+        if not os.path.isdir(self.thumbnail_dir):
+            return 0
+        valid = {name.lower() for name in self.database.get_all_var_names()}
+        removed = 0
+        for filename in os.listdir(self.thumbnail_dir):
+            if not filename.endswith('.thumb.jpg'):
+                continue
+            var_name = filename[:-len('.thumb.jpg')]
+            if var_name.lower() in valid:
+                continue
+            try:
+                os.remove(os.path.join(self.thumbnail_dir, filename))
+                removed += 1
+            except OSError:
+                pass
+        return removed
 
     def _list_var_files(self) -> List[str]:
         var_files = []

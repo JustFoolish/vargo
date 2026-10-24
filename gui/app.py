@@ -1461,13 +1461,15 @@ class VargoApp:
         success, msg_text = self.remover.execute_deletion(var_name, plan) if self.remover else (False, "Remover未初始化")
         if success:
             messagebox.showinfo("删除完成", msg_text, parent=self.root)
-            self._refresh_var_list()
-            # 从导入预览中移除该var（如果还在列表中）
-            if self.current_import_result and var_name in [v.name for v in self.current_import_result.main_vars]:
-                if self.current_import_dir:
-                    self._analyze_import(self.current_import_dir)
         else:
             messagebox.showerror("删除失败", msg_text, parent=self.root)
+        # 即使失败也可能删掉了一部分文件，刷新列表保持一致
+        self._refresh_var_list()
+        if self.remover:
+            self.remover.invalidate()
+        if success and self.current_import_result and var_name in [v.name for v in self.current_import_result.main_vars]:
+            if self.current_import_dir:
+                self._analyze_import(self.current_import_dir)
 
     def _cancel_import(self):
         # 清理temp目录（如果是从ZIP解压的）
@@ -1643,10 +1645,13 @@ class VargoApp:
             success, msg_text = self.remover.execute_deletion(plan.main_var, plan)
             if success:
                 messagebox.showinfo("成功", msg_text, parent=self.root)
-                self._refresh_var_list()
-                self.detail_panel.clear()
             else:
                 messagebox.showerror("失败", msg_text, parent=self.root)
+            # 部分删除失败时也可能已经删掉了一部分，刷新列表保持一致
+            self._refresh_var_list()
+            self.detail_panel.clear()
+            if self.remover:
+                self.remover.invalidate()
 
         # 显示自定义删除确认对话框
         dialog = DeleteConfirmDialog(
@@ -1796,10 +1801,13 @@ class VargoApp:
             success, msg = self.remover.execute_batch_deletion(plan)
             if success:
                 messagebox.showinfo("成功", msg, parent=self.root)
-                self._refresh_var_list()
-                self.detail_panel.clear()
             else:
                 messagebox.showerror("失败", msg, parent=self.root)
+            # 部分删除失败时也可能已经删掉了一部分，刷新列表保持一致
+            self._refresh_var_list()
+            self.detail_panel.clear()
+            if self.remover:
+                self.remover.invalidate()
 
         dialog = BatchDeleteConfirmDialog(self.root, plan,
                                            on_confirm=on_confirm)
