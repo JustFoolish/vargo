@@ -94,7 +94,7 @@ class Importer:
         projects = self._group_by_project(import_dir, main_vars)
 
         # Step 6: 收集所有主var和依赖
-        existing_var_names = set(self.database.get_all_var_names())
+        existing_var_names = self._existing_var_names()
 
         all_main_vars = []
         all_main_var_paths = []
@@ -206,7 +206,7 @@ class Importer:
             result.all_dependencies = all_deps
             result.transitive_deps = all_deps
 
-            existing_var_names = set(self.database.get_all_var_names())
+            existing_var_names = self._existing_var_names()
             if main_var.name.lower() in {n.lower() for n in existing_var_names}:
                 result.main_var_exists = True
 
@@ -243,8 +243,10 @@ class Importer:
             main_var = result.selected_main_var
             main_var_path = result.selected_main_var_path
 
-            # 动态检查主var是否已存在
-            main_var_exists = self.database.get_var(main_var.name) is not None
+            # 动态检查主var是否已存在（以磁盘文件为准，数据库幽灵记录不算）
+            main_record = self.database.get_var(main_var.name)
+            main_var_exists = bool(
+                main_record and main_record.file_path and os.path.exists(main_record.file_path))
 
             # 导入主var
             if not main_var_exists and main_var_path:
@@ -359,6 +361,14 @@ class Importer:
     # ============================================================
     # 辅助方法
     # ============================================================
+
+    def _existing_var_names(self) -> Set[str]:
+        """真正已安装的 var 名（数据库有记录且文件存在）。"""
+        names: Set[str] = set()
+        for var in self.database.get_all_vars():
+            if var.file_path and os.path.exists(var.file_path):
+                names.add(var.name)
+        return names
 
     def _scan_all_var_files(self, directory: str) -> List[str]:
         """递归扫描目录下所有 .var 文件"""

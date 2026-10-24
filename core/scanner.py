@@ -48,6 +48,52 @@ class Scanner:
         
         return success_count, len(var_files), error_files
     
+    def reconcile(self) -> Tuple[List[str], List[str], List[str]]:
+        """把数据库与磁盘对齐：
+        - 删除文件已不存在的"幽灵记录"
+        - 解析磁盘上还没入库的 .var 文件
+        返回 (removed, added, errors)。
+        """
+        removed: List[str] = []
+        added: List[str] = []
+        errors: List[str] = []
+
+        for var in self.database.get_all_vars():
+            if var.file_path and os.path.exists(var.file_path):
+                continue
+            self.database.remove_var(var.name)
+            self.database.remove_dependencies_for(var.name)
+            removed.append(var.name)
+
+        if not os.path.isdir(self.addon_packages_dir):
+            return removed, added, errors
+
+        existing_names = {name.lower() for name in self.database.get_all_var_names()}
+        for filename in os.listdir(self.addon_packages_dir):
+            if not filename.lower().endswith('.var'):
+                continue
+            path = os.path.join(self.addon_packages_dir, filename)
+            if not os.path.isfile(path):
+                continue
+            if filename[:-4].lower() in existing_names:
+                continue
+            try:
+                var_info = VarParser.parse_var(path)
+            except VarParseError as exc:
+                errors.append(f'{filename}: {exc}')
+                continue
+            var_info.file_path = path
+            var_info.installed_at = self._get_file_mtime(path)
+            var_info.file_size = self._get_file_size(path)
+            var_info.modified_at = self._get_file_mtime(path)
+            self.database.add_var(var_info)
+            for dep_name in var_info.dependencies:
+                self.database.add_dependency(var_info.name, dep_name)
+            existing_names.add(var_info.name.lower())
+            added.append(var_info.name)
+
+        return removed, added, errors
+
     def _list_var_files(self) -> List[str]:
         var_files = []
         if not os.path.exists(self.addon_packages_dir):

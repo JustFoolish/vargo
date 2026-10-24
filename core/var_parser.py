@@ -211,48 +211,16 @@ class VarParser:
     @staticmethod
     def _match_var_name(dep_name: str, filename_no_ext: str) -> bool:
         """
-        判断依赖名是否匹配文件名（不含.var后缀）。
+        判断依赖名是否被某个文件名（不含 .var 后缀）满足。
 
-        匹配规则：
+        采用 VaM 的实际语义（见 core.versioning）：
         1. 精确匹配（不区分大小写）
-        2. 如果依赖名以 .latest 结尾 → 匹配同base_name的任意版本
-           如 dep='VL_13.Accessorie_Ch_v2.latest', file='VL_13.Accessorie_Ch_v2.1' ✓
-        3. 如果依赖名有具体版本号 → 只匹配该版本或更高版本
-           如 dep='MacGruber.PostMagic.4', file='MacGruber.PostMagic.4' ✓
-           如 dep='AcidBubbles.Embody.61', file='AcidBubbles.Embody.60' ✗
-        4. 依赖名无版本号 → 匹配同base_name的任意版本
+        2. ``.latest`` / 无版本号 → 匹配同 base_name 的任意版本
+        3. 有具体版本号 N → 匹配 ``>= N`` 的版本（VaM 会加载最高版本）
         """
-        nl = dep_name.lower()
-        fl = filename_no_ext.lower()
+        from core import versioning
 
-        # 精确匹配
-        if nl == fl:
-            return True
-
-        is_latest = nl.endswith('.latest')
-        normalized = VarParser.normalize_dep_name(dep_name)
-        nl_norm = normalized.lower()
-
-        # 标准化后精确匹配
-        if nl_norm == fl:
-            return True
-
-        # 文件名以标准化名+.数字开头
-        if fl.startswith(nl_norm + '.'):
-            suffix = fl[len(nl_norm) + 1:]
-            if suffix.isdigit():
-                return True
-
-        # .latest 或 无版本号：匹配同base_name的任意版本
-        dep_has_version = bool(re.search(r'\.\d+$', normalized))
-        if is_latest or not dep_has_version:
-            dep_base = VarParser._extract_base_name(normalized).lower()
-            file_base = VarParser._extract_base_name(filename_no_ext).lower()
-            if dep_base == file_base:
-                return True
-
-        # 指定版本号：只精确匹配（已在上面检查），不同版本不匹配
-        return False
+        return versioning.dep_satisfied_by(dep_name, filename_no_ext)
 
     # --- 文件查找与索引 ---
 

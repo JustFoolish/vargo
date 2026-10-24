@@ -513,6 +513,19 @@ class VargoApp:
         if self.scanner.is_database_empty():
             self._scan_and_initialize()
         else:
+            # 启动时对齐数据库与磁盘：清掉幽灵记录、补录未扫描的 var，
+            # 避免删除/导入基于过期的依赖图做决定
+            try:
+                removed, added, errors = self.scanner.reconcile()
+                if removed or added:
+                    logger.info(f"库一致性检查: 清理幽灵记录 {len(removed)} 个, "
+                                f"补录未扫描 var {len(added)} 个")
+                if errors:
+                    logger.warning(f"库一致性检查: {len(errors)} 个文件解析失败")
+                if self.remover:
+                    self.remover.invalidate()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"库一致性检查失败: {exc}")
             self._refresh_var_list()
 
         self._update_title()
@@ -655,6 +668,8 @@ class VargoApp:
         if hasattr(self, 'progress_window'):
             self.progress_window.destroy()
 
+        if self.remover:
+            self.remover.invalidate()
         self.status_label.config(text=f"已加载 {success} / {total} 个 Var")
         self._refresh_var_list()
 
@@ -764,6 +779,8 @@ class VargoApp:
              "选中 var 后点击「删除」按钮：\n"
              "  • 系统会递归分析所有传递依赖\n"
              "  • 被其他 var 依赖的 var 受级联保护，不会被删除\n"
+             "  • 版本按 VaM 规则判断：声明 X.4 时装有 X.5/X.6 也算满足，不会误删\n"
+             "  • 删除前会先模拟删除并复查，仍被需要的版本会自动保留\n"
              "  • 不可删除的 var 会显示依赖者列表，可点击跳转查看\n"
              "  • 溯源删除：撤销某次资料包导入操作，批次内部依赖互不保护"),
             ("📋 类型分类",
@@ -1349,6 +1366,8 @@ class VargoApp:
 
     def _on_import_complete(self, success: bool, msg: str):
         self.status_label.config(text="")
+        if self.remover:
+            self.remover.invalidate()
         self.drop_enabled = True
         self.drop_frame.configure(bg=self.colors['drop_zone'])
         self.drop_label.configure(fg=self.colors['text_secondary'])
@@ -1549,13 +1568,13 @@ class VargoApp:
                 self._delete_var_directly(var_name)
             return
 
-        # 获取详细信息（含模糊匹配的反向依赖）
-        var_info = self.remover.get_var_detailed_info(var_name)
+        # 获取详细信息（含版本感知的反向依赖）
+        var_info = self.remover.get_var_detailed_info(var_name) or {}
 
         # 检查是否有外部依赖者 — 有则直接禁止删除，提供跳转列表
         dependents = var_info.get('dependents', [])
         if dependents:
-            dep_names = [d.get('name', '?') for d in dependents if d.get('exists')]
+            dep_names = [d.get('name', '?') for d in dependents]
             if len(dep_names) == 1:
                 # 只有一个依赖者，直接问是否跳转
                 want_goto = messagebox.askyesno(
@@ -1569,6 +1588,10 @@ class VargoApp:
             else:
                 # 多个依赖者，弹出列表供选择
                 self._show_dependent_list_dialog(var_name, dep_names)
+            return
+
+        if plan.blocked_reason:
+            messagebox.showerror("无法删除", plan.blocked_reason, parent=self.root)
             return
 
         def on_confirm():

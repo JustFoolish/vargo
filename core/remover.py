@@ -1,276 +1,222 @@
 import os
-from typing import List, Set, Dict, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from core.database import Database
+from core.library import LibraryIndex
 from core.var_parser import VarParser
 from models import BatchDeletionPlan, DeletionPlan, ImportRecord
 
 
 class Remover:
+    """删除分析。
+
+    安全模型：以磁盘上的真实 .var 文件为准（见 core.library），
+    按 VaM 的版本规则（依赖声明 N 由 >= N 的版本满足）评估"删除后
+    是否还有已安装 var 缺依赖"，并把仍被需要的版本救回删除集合之外。
+    """
+
     def __init__(self, database: Database, addon_packages_dir: str):
         self.database = database
         self.addon_packages_dir = addon_packages_dir
         self.thumbnail_dir = os.path.join(addon_packages_dir, '.var_thumbnails')
+        self._index: Optional[LibraryIndex] = None
+
+    # ------------------------------------------------------------------
+    # 索引
+    # ------------------------------------------------------------------
+    def invalidate(self):
+        self._index = None
+
+    def _get_index(self, refresh: bool = False) -> LibraryIndex:
+        if refresh or self._index is None:
+            self._index = LibraryIndex.build(self.database, self.addon_packages_dir)
+        return self._index
 
     def _resolve_var_name(self, dep_name: str) -> Optional[str]:
-        """将依赖声明名解析为数据库中实际存储的 var 名。
-        例如 'Creator.Package.latest' → 'Creator.Package.2'"""
-        if self.database.get_var(dep_name):
-            return dep_name
-        # 模糊匹配
-        all_names = self.database.get_all_var_names()
-        for name in all_names:
-            if VarParser._match_var_name(dep_name, name):
-                return name
-        return None
+        """把依赖声明解析为实际安装的最高满足版本。"""
+        return self._get_index().best(dep_name)
 
+    def _get_dependents_list(self, var_name: str) -> List[str]:
+        return self._get_index().dependents_of(var_name)
+
+    def _transitive_scope(self, index: LibraryIndex, main_var_name: str) -> Set[str]:
+        """主 var 实际会用到的传递依赖（每个依赖取最高满足版本）。"""
+        scope: Set[str] = set()
+        stack = list(index.deps_of(main_var_name))
+        while stack:
+            dep = stack.pop()
+            resolved = index.best(dep)
+            if not resolved or resolved in scope:
+                continue
+            scope.add(resolved)
+            stack.extend(index.deps_of(resolved))
+        return scope
+
+    # ------------------------------------------------------------------
+    # 单个删除
+    # ------------------------------------------------------------------
     def analyze_deletion(self, main_var_name: str) -> Optional[DeletionPlan]:
+        index = self._get_index()
         var_info = self.database.get_var(main_var_name)
-        if not var_info:
+        installed = main_var_name in index.packages
+        if var_info is None and not installed:
             return None
 
-        # Step 1: 递归收集所有传递依赖
-        all_transitive_deps: Set[str] = set()
-        to_visit = list(var_info.dependencies)
-        while to_visit:
-            dep = to_visit.pop()
-            # 将依赖声明名解析为实际存储名，避免 .latest 不匹配
-            resolved = self._resolve_var_name(dep)
-            dep_key = resolved or dep
-            if dep_key not in all_transitive_deps:
-                all_transitive_deps.add(dep_key)
-                if resolved:
-                    dep_var = self.database.get_var(resolved)
-                else:
-                    dep_var = None
-                if dep_var:
-                    for sub_dep in dep_var.dependencies:
-                        sub_resolved = self._resolve_var_name(sub_dep) or sub_dep
-                        if sub_resolved not in all_transitive_deps:
-                            to_visit.append(sub_resolved)
+        scope = self._transitive_scope(index, main_var_name) if installed else set()
+        result = index.plan(scope | {main_var_name})
 
-        # Step 2: 删除范围 = 主var + 所有传递依赖
-        deletion_scope = all_transitive_deps | {main_var_name}
+        deletable = sorted(result.deletable - {main_var_name})
+        protected = sorted(result.protected)
+        protected_with_dependents: Dict[str, List[str]] = {
+            name: sorted({depender for depender, _ in result.protected[name]})
+            for name in protected
+        }
 
-        # Step 3: 对每个传递依赖，检查是否有外部依赖者
-        protected: Set[str] = set()
+        blocked_reason = ''
+        if main_var_name in result.protected:
+            holders = protected_with_dependents.get(main_var_name, [])
+            blocked_reason = (
+                '该 var 仍被其他已安装 var 依赖，删除会导致它们缺失依赖：'
+                + '、'.join(holders[:5])
+                + (f' 等 {len(holders)} 个' if len(holders) > 5 else '')
+            )
 
-        def protect_chain(dep_name: str):
-            """保护一个依赖，并级联保护它的所有传递依赖"""
-            if dep_name in protected:
-                return
-            protected.add(dep_name)
-            resolved = self._resolve_var_name(dep_name)
-            dep_var = self.database.get_var(resolved) if resolved else None
-            if dep_var:
-                for sub_dep in dep_var.dependencies:
-                    sub_resolved = self._resolve_var_name(sub_dep) or sub_dep
-                    protect_chain(sub_resolved)
-
-        for dep in all_transitive_deps:
-            dependents = set(self._get_dependents_list(dep))
-            external_dependents = dependents - deletion_scope
-            if external_dependents:
-                protect_chain(dep)
-
-        deletable = sorted(all_transitive_deps - protected)
-        protected_list = sorted(protected)
-
-        protected_with_dependents: Dict[str, List[str]] = {}
-        for dep in protected_list:
-            protected_with_dependents[dep] = self._get_dependents_list(dep)
-
-        # Step 4: 查询批次关联信息
-        batch_id = None
-        batch_vars = []
-        batches = self.database.get_batches_for_var(main_var_name)
-        if batches:
-            # 使用最近的一个批次
-            latest_batch = batches[0]
-            batch_id = latest_batch.get('batch_id')
-            if batch_id:
-                batch_var_records = self.database.get_batch_vars(batch_id)
-                batch_vars = [
-                    f"{r['var_name']} (by {r.get('creator', 'Unknown')})"
-                    for r in batch_var_records
-                    if r['var_name'] != main_var_name and r.get('exists_in_db')
-                ]
+        batch_id, batch_vars = self._batch_info(main_var_name)
 
         return DeletionPlan(
             main_var=main_var_name,
-            incremental_deps=sorted(all_transitive_deps),
+            incremental_deps=sorted(scope),
             deletable_deps=deletable,
-            protected_deps=protected_list,
+            protected_deps=protected,
             protected_deps_with_dependents=protected_with_dependents,
-            all_related=[main_var_name] + sorted(all_transitive_deps),
+            all_related=[main_var_name] + sorted(scope),
             batch_id=batch_id,
             batch_vars=batch_vars,
+            blocked_reason=blocked_reason,
+            missing_file=not installed,
         )
 
-    def _get_dependents_list(self, var_name: str) -> List[str]:
-        dependents: Set[str] = set()
-        var_lower = var_name.lower()
+    def _batch_info(self, main_var_name: str) -> Tuple[Optional[str], List[str]]:
+        batches = self.database.get_batches_for_var(main_var_name)
+        if not batches:
+            return None, []
+        batch_id = batches[0].get('batch_id')
+        if not batch_id:
+            return None, []
+        batch_vars = [
+            f"{r['var_name']} (by {r.get('creator', 'Unknown')})"
+            for r in self.database.get_batch_vars(batch_id)
+            if r['var_name'] != main_var_name and r.get('exists_in_db')
+        ]
+        return batch_id, batch_vars
 
-        direct_dependents = self.database.get_dependents(var_name)
-        for dep in direct_dependents:
-            if dep != var_name:
-                dependents.add(dep)
-
-        all_edges = self.database.get_all_dependency_edges()
-        for edge in all_edges:
-            if edge.depender.lower() == var_lower:
-                continue
-            # 精确匹配
-            if edge.dependee.lower() == var_lower:
-                dependents.add(edge.depender)
-            # 模糊匹配：处理 .latest vs 精确版本号 的情况
-            # 例如 edge: A->LibVaM.Lan.latest, 查找 LibVaM.Lan.2 的依赖者时也能匹配
-            elif VarParser._match_var_name(edge.dependee, var_name):
-                dependents.add(edge.depender)
-            # 反向：edge: A->LibVaM.Lan.2, 查找时用了 LibVaM.Lan.latest
-            elif VarParser._match_var_name(var_name, edge.dependee):
-                dependents.add(edge.depender)
-
-        return sorted(dependents)
-
-    def execute_deletion(self, main_var_name: str, plan: DeletionPlan) -> Tuple[bool, str]:
+    def execute_deletion(self, main_var_name: str, plan: DeletionPlan = None) -> Tuple[bool, str]:
         try:
-            deleted_files = []
-            not_found_files = []
-            errors = []
-            files_to_delete = []  # 记录要删除的文件路径及其大小
+            # 执行前按磁盘真实状态重新评估，避免使用过期的删除计划
+            fresh = self.analyze_deletion(main_var_name)
+            if fresh is None:
+                return False, f'找不到 {main_var_name}，无法删除'
+            if fresh.blocked_reason:
+                return False, fresh.blocked_reason
 
-            # 首先从数据库获取主var的文件路径
-            var_record = self.database.get_var(main_var_name)
-            main_file = None
-            if var_record and var_record.file_path and os.path.exists(var_record.file_path):
-                main_file = var_record.file_path
-            else:
-                # 使用新的匹配逻辑查找
-                main_file = VarParser.find_var_file_by_name(main_var_name, self.addon_packages_dir)
+            index = self._get_index()
+            files_to_delete: List[Tuple[str, int]] = []
+            not_found: List[str] = []
+            errors: List[str] = []
 
-            # 收集要删除的文件（计算大小后再删除）
+            main_package = index.packages.get(main_var_name)
+            main_file = main_package.path if main_package else None
+            if not main_file:
+                record = self.database.get_var(main_var_name)
+                if record and record.file_path and os.path.exists(record.file_path):
+                    main_file = record.file_path
             if main_file and os.path.exists(main_file):
                 files_to_delete.append((main_file, os.path.getsize(main_file)))
             else:
-                not_found_files.append(main_var_name)
+                not_found.append(main_var_name)
 
-            # 收集依赖文件
-            for dep in plan.deletable_deps:
-                dep_file = None
-
-                # 首先尝试从数据库获取文件路径
-                dep_record = self.database.get_var(dep)
-                if dep_record and dep_record.file_path and os.path.exists(dep_record.file_path):
-                    dep_file = dep_record.file_path
-                else:
-                    # 使用新的匹配逻辑在addon目录中查找
-                    dep_file = VarParser.find_var_file_by_name(dep, self.addon_packages_dir)
-
-                if dep_file:
+            for dep in fresh.deletable_deps:
+                package = index.packages.get(dep)
+                dep_file = package.path if package else None
+                if not dep_file:
+                    record = self.database.get_var(dep)
+                    if record and record.file_path and os.path.exists(record.file_path):
+                        dep_file = record.file_path
+                if dep_file and os.path.exists(dep_file):
                     files_to_delete.append((dep_file, os.path.getsize(dep_file)))
                 else:
-                    not_found_files.append(dep)
+                    not_found.append(dep)
 
-            # 删除缩略图
             main_thumb = os.path.join(self.thumbnail_dir, main_var_name + '.thumb.jpg')
             if os.path.exists(main_thumb):
                 os.remove(main_thumb)
 
-            # 执行删除
-            for file_path, size in files_to_delete:
+            for file_path, _ in files_to_delete:
                 try:
                     os.remove(file_path)
-                    deleted_files.append(file_path)
-                except Exception as e:
-                    errors.append(f"删除文件失败 {file_path}: {e}")
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f'删除文件失败 {file_path}: {exc}')
 
-            # 删除数据库记录
+            # 数据库记录（幽灵记录在这里也会被清掉）
             self.database.remove_var(main_var_name)
             self.database.remove_dependencies_for(main_var_name)
-            for dep in plan.deletable_deps:
+            for dep in fresh.deletable_deps:
                 self.database.remove_var(dep)
                 self.database.remove_dependencies_for(dep)
+                thumb = os.path.join(self.thumbnail_dir, dep + '.thumb.jpg')
+                if os.path.exists(thumb):
+                    try:
+                        os.remove(thumb)
+                    except Exception:
+                        pass
 
-            # 删除依赖的缩略图
-            for dep in plan.deletable_deps:
-                thumb_file = os.path.join(self.thumbnail_dir, dep + '.thumb.jpg')
-                if os.path.exists(thumb_file):
-                    os.remove(thumb_file)
+            self.invalidate()
 
-            # 计算删除的文件总大小
             total_size = sum(size for _, size in files_to_delete)
-            size_str = self._format_size(total_size)
-
-            msg = f"成功删除 {main_var_name}"
-            if deleted_files:
-                msg += f"及 {len(deleted_files)} 个文件 (共{size_str})"
-            if not_found_files:
-                msg += f"\n文件未找到: {', '.join(not_found_files)}"
+            msg = f'成功删除 {main_var_name}'
+            if len(files_to_delete) > 1:
+                msg += f' 及 {len(files_to_delete) - 1} 个独立依赖 (共{self._format_size(total_size)})'
+            elif files_to_delete:
+                msg += f' (共{self._format_size(total_size)})'
+            if fresh.protected_deps:
+                msg += f'\n已保留 {len(fresh.protected_deps)} 个仍被其他 var 需要的依赖'
+            if not_found and fresh.missing_file:
+                msg += '\n该 var 文件已不存在，仅清理了数据库记录'
             if errors:
-                msg += f"\n错误: {'; '.join(errors)}"
-
+                msg += f'\n错误: {"; ".join(errors)}'
             return True, msg
 
-        except Exception as e:
-            return False, f"删除失败: {str(e)}"
+        except Exception as exc:  # noqa: BLE001
+            return False, f'删除失败: {exc}'
 
     # ============================================================
     # 批次删除（溯源资料包删除）
     # ============================================================
 
     def analyze_batch_deletion(self, batch_id: str) -> Optional[BatchDeletionPlan]:
-        """分析批次删除，返回 BatchDeletionPlan。
-        批次内部依赖关系忽略，但被批次外 var 依赖的会受保护。"""
         batch_info = self.database.get_batch(batch_id)
         if not batch_info:
             return None
 
-        # 批次中所有仍存在于 vars 表的 var
-        batch_scope_set: Set[str] = set(self.database.get_batch_var_names(batch_id))
+        index = self._get_index()
+        all_batch_vars = self.database.get_batch_vars(batch_id)
+        all_batch_var_names = {r['var_name'] for r in all_batch_vars}
+        batch_scope_set = {r['var_name'] for r in all_batch_vars
+                           if r.get('exists_in_db')} & index.installed_names
         if not batch_scope_set:
             return None
 
-        # 批次中所有 var（含已不存在的），用于判断"外部依赖者"
-        all_batch_vars = self.database.get_batch_vars(batch_id)
-        all_batch_var_names: Set[str] = set(r['var_name'] for r in all_batch_vars)
-
-        # 批次中的主 var
-        main_vars = [r['var_name'] for r in all_batch_vars
-                     if r.get('role') == 'main' and r['var_name'] in batch_scope_set]
-
-        # 对每个 var 检查外部依赖者
-        protected: Set[str] = set()
-
-        def protect_chain(dep_name: str):
-            """级联保护：保护 dep_name 及其所有传递依赖"""
-            if dep_name in protected:
-                return
-            if dep_name not in batch_scope_set:
-                return  # 不在批次范围内，不需要保护（本来就不删除）
-            protected.add(dep_name)
-            dep_var = self.database.get_var(dep_name)
-            if dep_var:
-                for sub_dep in dep_var.dependencies:
-                    sub_resolved = self._resolve_var_name(sub_dep) or sub_dep
-                    protect_chain(sub_resolved)
-
-        for var_name in batch_scope_set:
-            dependents = set(self._get_dependents_list(var_name))
-            # 外部依赖者 = 依赖者不在批次所有 var 中
-            external_dependents = dependents - all_batch_var_names
-            if external_dependents:
-                protect_chain(var_name)
-
-        deletable = sorted(batch_scope_set - protected)
-        protected_list = sorted(protected)
+        result = index.plan(batch_scope_set)
+        deletable = sorted(result.deletable)
+        protected = sorted(result.protected)
 
         protected_with_dependents: Dict[str, List[str]] = {}
-        for dep in protected_list:
-            all_deps = self._get_dependents_list(dep)
-            # 只显示外部依赖者
-            external = [d for d in all_deps if d not in all_batch_var_names]
-            protected_with_dependents[dep] = external
+        for var_name in protected:
+            external = sorted({depender for depender, _ in result.protected[var_name]})
+            protected_with_dependents[var_name] = external
+
+        main_vars = [r['var_name'] for r in all_batch_vars
+                     if r.get('role') == 'main' and r['var_name'] in batch_scope_set]
 
         return BatchDeletionPlan(
             batch_id=batch_id,
@@ -280,77 +226,76 @@ class Remover:
             main_vars=main_vars,
             batch_scope=sorted(batch_scope_set),
             deletable_vars=deletable,
-            protected_vars=protected_list,
+            protected_vars=protected,
             protected_with_dependents=protected_with_dependents,
         )
 
     def execute_batch_deletion(self, plan: BatchDeletionPlan) -> Tuple[bool, str]:
-        """执行批次删除"""
         try:
+            fresh = self.analyze_batch_deletion(plan.batch_id)
+            if fresh is None:
+                return False, '批次不存在或没有可删除的 var'
+
+            index = self._get_index()
             files_to_delete: List[Tuple[str, int]] = []
             not_found: List[str] = []
             errors: List[str] = []
 
-            for var_name in plan.deletable_vars:
-                var_record = self.database.get_var(var_name)
-                file_path = None
-
-                if var_record and var_record.file_path and os.path.exists(var_record.file_path):
-                    file_path = var_record.file_path
-                else:
-                    file_path = VarParser.find_var_file_by_name(var_name, self.addon_packages_dir)
-
+            for var_name in fresh.deletable_vars:
+                package = index.packages.get(var_name)
+                file_path = package.path if package else None
+                if not file_path:
+                    record = self.database.get_var(var_name)
+                    if record and record.file_path and os.path.exists(record.file_path):
+                        file_path = record.file_path
                 if file_path and os.path.exists(file_path):
                     files_to_delete.append((file_path, os.path.getsize(file_path)))
                 else:
                     not_found.append(var_name)
 
-            # 删除文件 + 缩略图
             for file_path, _ in files_to_delete:
                 try:
                     os.remove(file_path)
-                except Exception as e:
-                    errors.append(f"删除文件失败 {file_path}: {e}")
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f'删除文件失败 {file_path}: {exc}')
 
-            for var_name in plan.deletable_vars:
+            for var_name in fresh.deletable_vars:
                 thumb = os.path.join(self.thumbnail_dir, var_name + '.thumb.jpg')
                 if os.path.exists(thumb):
                     try:
                         os.remove(thumb)
                     except Exception:
                         pass
-
-            # 删除数据库记录
-            for var_name in plan.deletable_vars:
                 self.database.remove_var(var_name)
                 self.database.remove_dependencies_for(var_name)
 
-            # 计算统计
+            self.invalidate()
+
             total_size = sum(size for _, size in files_to_delete)
-            size_str = self._format_size(total_size)
-
-            msg_parts = [f"批次删除完成"]
-            msg_parts.append(f"已删除 {len(plan.deletable_vars)} 个 var (共{size_str})")
-            if plan.protected_vars:
-                msg_parts.append(f"已保护 {len(plan.protected_vars)} 个 var（被外部依赖）")
-            if not_found:
-                msg_parts.append(f"文件未找到: {', '.join(not_found[:5])}")
+            parts = ['批次删除完成',
+                     f'已删除 {len(fresh.deletable_vars)} 个 var (共{self._format_size(total_size)})']
+            if fresh.protected_vars:
+                parts.append(f'已保护 {len(fresh.protected_vars)} 个 var（仍被其他 var 依赖）')
+            if not_found and len(not_found) < len(fresh.deletable_vars):
+                parts.append(f'文件未找到: {", ".join(not_found[:5])}')
             if errors:
-                msg_parts.append(f"错误: {'; '.join(errors[:3])}")
+                parts.append(f'错误: {"; ".join(errors[:3])}')
+            return True, '\n'.join(parts)
 
-            return True, '\n'.join(msg_parts)
+        except Exception as exc:  # noqa: BLE001
+            return False, f'批次删除失败: {exc}'
 
-        except Exception as e:
-            return False, f"批次删除失败: {str(e)}"
-
+    # ------------------------------------------------------------------
+    # 信息
+    # ------------------------------------------------------------------
     def _format_size(self, size_bytes: int) -> str:
         if not size_bytes:
             return '0 B'
         for unit in ['B', 'KB', 'MB', 'GB']:
             if size_bytes < 1024:
-                return f"{size_bytes:.2f} {unit}"
+                return f'{size_bytes:.2f} {unit}'
             size_bytes /= 1024
-        return f"{size_bytes:.2f} TB"
+        return f'{size_bytes:.2f} TB'
 
     def get_all_imported_main_vars(self) -> List[str]:
         records = self.database.get_all_import_records()
@@ -368,66 +313,47 @@ class Remover:
             'file_size': var.file_size,
             'modified_at': var.modified_at,
             'installed_at': var.installed_at,
-            'file_path': var.file_path if hasattr(var, 'file_path') and var.file_path else None
+            'file_path': var.file_path if hasattr(var, 'file_path') and var.file_path else None,
         }
 
     def get_var_detailed_info(self, var_name: str) -> Optional[dict]:
-        """获取var的详细信息，包括依赖和被依赖情况"""
+        index = self._get_index()
         var = self.database.get_var(var_name)
-        if not var:
+        package = index.packages.get(var_name)
+        if not var and not package:
             return None
 
-        # 获取该var依赖的列表
-        dependencies = var.dependencies or []
+        dependencies = index.deps_of(var_name) if package else (var.dependencies if var else [])
 
-        # 获取依赖该var的列表（反向依赖 — 用模糊匹配）
-        deps_raw = self._get_dependents_list(var_name)
-
-        # 检查每个依赖是否存在数据库中
         dep_details = []
         for dep in dependencies:
-            dep_var = self.database.get_var(dep)
-            if dep_var:
-                dep_details.append({
-                    'name': dep,
-                    'creator': dep_var.creator,
-                    'package_name': dep_var.package_name,
-                    'exists': True
-                })
-            else:
-                dep_details.append({
-                    'name': dep,
-                    'creator': 'Unknown',
-                    'package_name': 'Unknown',
-                    'exists': False
-                })
+            resolved = index.best(dep)
+            dep_var = self.database.get_var(resolved) if resolved else None
+            dep_details.append({
+                'name': dep,
+                'resolved': resolved or '',
+                'creator': dep_var.creator if dep_var else 'Unknown',
+                'package_name': dep_var.package_name if dep_var else 'Unknown',
+                'exists': bool(resolved),
+            })
 
-        # 检查每个反向依赖的详细信息
         dependent_details = []
-        for dep_name in deps_raw:
+        for dep_name in index.dependents_of(var_name):
             dep_var = self.database.get_var(dep_name)
-            if dep_var:
-                dependent_details.append({
-                    'name': dep_name,
-                    'creator': dep_var.creator,
-                    'package_name': dep_var.package_name,
-                    'exists': True
-                })
-            else:
-                dependent_details.append({
-                    'name': dep_name,
-                    'creator': 'Unknown',
-                    'package_name': 'Unknown',
-                    'exists': False
-                })
+            dependent_details.append({
+                'name': dep_name,
+                'creator': dep_var.creator if dep_var else 'Unknown',
+                'package_name': dep_var.package_name if dep_var else 'Unknown',
+                'exists': dep_var is not None,
+            })
 
         return {
-            'name': var.name,
-            'creator': var.creator,
-            'package_name': var.package_name,
+            'name': var.name if var else var_name,
+            'creator': var.creator if var else 'Unknown',
+            'package_name': var.package_name if var else 'Unknown',
             'dependencies': dep_details,
             'dependents': dependent_details,
-            'file_size': var.file_size,
-            'modified_at': var.modified_at,
-            'file_path': var.file_path if hasattr(var, 'file_path') and var.file_path else None
+            'file_size': var.file_size if var else (os.path.getsize(package.path) if package else 0),
+            'modified_at': var.modified_at if var else None,
+            'file_path': var.file_path if var else (package.path if package else None),
         }

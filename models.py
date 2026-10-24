@@ -80,6 +80,10 @@ class DeletionPlan:
     # 批次关联：同一资料包的其他 var
     batch_id: Optional[str] = None
     batch_vars: List[str] = field(default_factory=list)  # 同批次的 var 名列表
+    # 安全评估：主 var 仍被其他已安装 var 依赖时，禁止删除并给出原因
+    blocked_reason: str = ""
+    # 数据库有记录但磁盘文件已不存在（幽灵记录），删除只会清理数据库
+    missing_file: bool = False
 
 
 @dataclass

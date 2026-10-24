@@ -253,7 +253,7 @@ class LibraryImportDialog:
         count = len(self.library_vars)
         self.status_label.config(text=f"共 {count} 个场景/人物")
 
-        existing_names = {n.lower() for n in self.database.get_all_var_names()}
+        existing_names = {n.lower() for n in self._existing_var_names()}
         self.var_canvas.clear()
         for var in self.library_vars:
             is_existing = var.name.lower() in existing_names
@@ -330,7 +330,7 @@ class LibraryImportDialog:
         if not self.library_vars:
             return
 
-        existing_names = {n.lower() for n in self.database.get_all_var_names()}
+        existing_names = {n.lower() for n in self._existing_var_names()}
         duplicates = [v for v in self.library_vars
                      if v._source_path
                      and v.name.lower() in existing_names
@@ -419,7 +419,7 @@ class LibraryImportDialog:
         result.selected_main_var_path = var_path
         result.main_var_paths = [var_path]
 
-        existing_var_names = set(self.database.get_all_var_names())
+        existing_var_names = set(self._existing_var_names())
         if main_var.name.lower() in {n.lower() for n in existing_var_names}:
             result.main_var_exists = True
 
@@ -551,7 +551,7 @@ class LibraryImportDialog:
         self.status_label.config(text="导入完成")
         messagebox.showinfo("导入结果", msg, parent=self.dialog)
         # 刷新列表，更新"已存在"标记，不关闭对话框
-        existing_names = {n.lower() for n in self.database.get_all_var_names()}
+        existing_names = {n.lower() for n in self._existing_var_names()}
         for item in self.var_canvas.filtered_items:
             var = item.get('data')
             if var and isinstance(var, VarInfo):
@@ -569,6 +569,14 @@ class LibraryImportDialog:
     def _on_import_error(self, error: str):
         self.status_label.config(text="导入失败")
         messagebox.showerror("导入失败", error, parent=self.dialog)
+
+    def _existing_var_names(self) -> set:
+        """真正已安装的 var 名（数据库有记录且文件存在），幽灵记录不算。"""
+        names = set()
+        for var in self.database.get_all_vars():
+            if var.file_path and os.path.exists(var.file_path):
+                names.add(var.name)
+        return names
 
     def _format_size(self, size_bytes: int) -> str:
         if not size_bytes:
