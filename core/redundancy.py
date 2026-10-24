@@ -49,10 +49,13 @@ class CleanupPlan:
 
     safe:       没有被任何"保留的 var"精确引用的旧版本，可安全删除
     referenced: 仍被（meta 依赖或内容 UID）精确点名的旧版本，必须保留
+    orphans:    没有任何已安装场景可达的非场景包；删除它们是"深度清理"，
+                可能删掉你会在游戏里手动使用的服装/插件，默认不删
     """
     safe: List[CleanupCandidate] = field(default_factory=list)
     referenced: List[CleanupCandidate] = field(default_factory=list)
     referenced_by: Dict[str, List[str]] = field(default_factory=dict)
+    orphans: List["OrphanPackage"] = field(default_factory=list)
     skipped: List[Tuple[str, str]] = field(default_factory=list)
     content_scanned: int = 0
     content_total: int = 0
@@ -64,6 +67,10 @@ class CleanupPlan:
     @property
     def referenced_size(self) -> int:
         return sum(item.size for item in self.referenced)
+
+    @property
+    def orphan_size(self) -> int:
+        return sum(item.size for item in self.orphans)
 
 
 @dataclass
@@ -231,43 +238,107 @@ class RedundancyAnalyzer:
 
         plan.safe.sort(key=lambda item: item.size, reverse=True)
         plan.referenced.sort(key=lambda item: item.size, reverse=True)
+
+        # ---- 孤儿包（深度清理候选）----
+        var_types = {var.name: var.var_type.value for var in self.database.get_all_vars()}
+        reachable = self._reachable(index, var_types)
+        orphan_names = {
+            name for name in index.packages
+            if name not in reachable
+            and name not in candidates             # 旧版本由前面的逻辑处理
+            and var_types.get(name) != 'scene'     # 场景允许单独存在
+        }
+        # 保留下来的 var 仍然需要的 base 不能删（保守：按 base 保护，
+        # 只要还有任何保留 var 提到这个包名，就不做深度清理）
+        while True:
+            keep_set = installed - orphan_names
+            used_bases = {
+                versioning.base_name(dep).lower()
+                for var in keep_set for dep in index.requirements_of(var)
+            }
+            removable = {name for name in orphan_names
+                         if versioning.base_name(name).lower() not in used_bases}
+            if removable == orphan_names:
+                break
+            orphan_names = removable
+
+        plan.orphans = [
+            OrphanPackage(
+                name=name,
+                path=index.packages[name].path,
+                size=sizes[name],
+                var_type=var_types.get(name, 'unknown'),
+            )
+            for name in orphan_names
+        ]
+        plan.orphans.sort(key=lambda item: item.size, reverse=True)
         return plan
 
-    def execute_cleanup(self, progress=None) -> dict:
-        """执行安全清理：只删 plan 里的 safe 版本，保留最高版本与所有被引用的旧版本。"""
+    @staticmethod
+    def _reachable(index: LibraryIndex, var_types: Dict[str, str]) -> set:
+        installed = index.installed_names
+        seen = {name for name, var_type in var_types.items()
+                if var_type == 'scene' and name in installed}
+        stack = list(seen)
+        while stack:
+            current = stack.pop()
+            for dep in index.requirements_of(current):
+                resolved = index.best(dep)
+                if resolved and resolved not in seen:
+                    seen.add(resolved)
+                    stack.append(resolved)
+        return seen
+
+    def execute_cleanup(self, include_orphans: bool = False, progress=None) -> dict:
+        """执行清理。
+
+        include_orphans=False（默认）：只删"无人精确引用"的旧版本。
+        include_orphans=True（深度清理）：额外删除没有任何场景可达、
+        且不被任何保留 var 需要的非场景包。
+        """
         fresh = self.plan_cleanup()
+        targets = [(item.name, item.path, item.size) for item in fresh.safe]
+        if include_orphans:
+            targets += [(item.name, item.path, item.size) for item in fresh.orphans]
+
         removed: List[str] = []
         failed: List[Tuple[str, str]] = []
         freed = 0
-        total = len(fresh.safe)
+        total = len(targets)
 
-        for index, candidate in enumerate(fresh.safe, 1):
+        for index, (name, path, size) in enumerate(targets, 1):
             if progress:
-                progress(index - 1, total, candidate.name)
+                progress(index - 1, total, name)
             try:
-                if not os.path.exists(candidate.path):
+                if not os.path.exists(path):
                     raise FileNotFoundError('文件已不存在')
-                os.remove(candidate.path)
+                os.remove(path)
             except Exception as exc:  # noqa: BLE001
-                failed.append((candidate.name, str(exc)))
+                failed.append((name, str(exc)))
                 continue
 
             # 文件确实删掉后才清数据库记录
-            self.database.remove_var(candidate.name)
-            self.database.remove_dependencies_for(candidate.name)
+            self.database.remove_var(name)
+            self.database.remove_dependencies_for(name)
             thumb = os.path.join(self.addon_packages_dir, '.var_thumbnails',
-                                 candidate.name + '.thumb.jpg')
+                                 name + '.thumb.jpg')
             if os.path.exists(thumb):
                 try:
                     os.remove(thumb)
                 except OSError:
                     pass
-            removed.append(candidate.name)
-            freed += candidate.size
+            removed.append(name)
+            freed += size
             if progress:
-                progress(index, total, candidate.name)
+                progress(index, total, name)
 
-        return {'removed': removed, 'failed': failed, 'freed': freed, 'total': total}
+        return {
+            'removed': removed,
+            'failed': failed,
+            'freed': freed,
+            'total': total,
+            'orphans_removed': len(removed) - len(fresh.safe) if include_orphans else 0,
+        }
 
     @staticmethod
     def _readable(path: str) -> bool:

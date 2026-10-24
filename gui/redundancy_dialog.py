@@ -47,6 +47,25 @@ class RedundancyCleanupDialog:
             justify='left', wraplength=720)
         self.summary_label.pack(padx=25, pady=(0, 8), anchor='w')
 
+        # 深度清理开关（默认关闭）
+        deep_frame = tk.Frame(self.dialog, bg=c.get('bg_primary', '#1a2634'))
+        deep_frame.pack(fill='x', padx=25, pady=(0, 6))
+        self.deep_var = tk.BooleanVar(value=False)
+        self.deep_check = tk.Checkbutton(
+            deep_frame, text="深度清理：额外删除未被任何场景使用的非场景包",
+            variable=self.deep_var, command=self._on_deep_toggle,
+            bg=c.get('bg_primary', '#1a2634'), fg=c.get('accent_orange', '#f39c12'),
+            selectcolor=c.get('bg_secondary', '#243447'),
+            activebackground=c.get('bg_primary', '#1a2634'),
+            activeforeground=c.get('text_primary', '#ffffff'),
+            font=('Segoe UI', 10, 'bold'), bd=0, highlightthickness=0, anchor='w')
+        self.deep_check.pack(anchor='w')
+        self.deep_hint = tk.Label(
+            deep_frame, text="", bg=c.get('bg_primary', '#1a2634'),
+            fg=c.get('text_muted', '#6b7d8f'), font=('Segoe UI', 9),
+            justify='left', wraplength=720, anchor='w')
+        self.deep_hint.pack(anchor='w', padx=(22, 0))
+
         text_frame = tk.Frame(self.dialog, bg=c.get('bg_secondary', '#243447'))
         text_frame.pack(fill='both', expand=True, padx=20, pady=(0, 10))
 
@@ -101,10 +120,21 @@ class RedundancyCleanupDialog:
         self._busy = busy
         if text:
             self.status_label.config(text=text)
-        state = 'normal' if (not busy and self.plan and self.plan.safe) else 'disabled'
+        can_confirm = bool(self.plan and (self.plan.safe or self.plan.orphans))
+        state = 'normal' if (not busy and can_confirm) else 'disabled'
         self.confirm_btn.config(cursor='hand1' if state == 'normal' else 'arrow')
         self.confirm_btn.configure(bg=self.colors.get('accent_red', '#e74c3c') if state == 'normal'
                                    else self.colors.get('bg_card', '#2d3f54'))
+        if busy:
+            self.deep_check.config(state='disabled')
+        else:
+            has_orphans = bool(self.plan and self.plan.orphans)
+            self.deep_check.config(state='normal' if has_orphans else 'disabled')
+
+    def _on_deep_toggle(self):
+        """只是刷新一下汇总文字，不重新分析。"""
+        if self.plan:
+            self._render(self.plan)
 
     # ------------------------------------------------------------------
     def _start_analysis(self):
@@ -165,12 +195,40 @@ class RedundancyCleanupDialog:
                 self.text.insert('end', f"  {_human(item.size):>9}  {item.name}"
                                         f"  <- {refs_text}\n", 'muted')
 
+        deep = bool(self.deep_var.get() and plan.orphans)
+        if deep:
+            self.text.insert('end', "\n── 深度清理将删除（无任何场景使用） ──\n", 'header')
+            for item in plan.orphans[:50]:
+                self.text.insert('end', f"  {_human(item.size):>9}  {item.name}"
+                                        f"  [{item.var_type}]\n", 'danger')
+            if len(plan.orphans) > 50:
+                self.text.insert('end', f"  ... 共 {len(plan.orphans)} 个\n", 'muted')
+
         self.text.config(state='disabled')
 
-        if plan.safe:
+        if plan.orphans:
+            self.deep_check.config(
+                state='normal' if not self._busy else 'disabled',
+                text=f"深度清理：额外删除未被任何场景使用的非场景包"
+                     f"（{len(plan.orphans)} 个，{_human(plan.orphan_size)}）")
+            self.deep_hint.config(
+                text="这些包没有被任何已安装场景/预设引用；但服装、头发、插件仍可能"
+                     "在游戏里手动使用。删除后只能重新下载，请确认你不需要手动换装。")
+        else:
+            self.deep_var.set(False)
+            self.deep_check.config(state='disabled',
+                                   text="深度清理：没有发现未被使用的非场景包")
+            self.deep_hint.config(text="")
+
+        if plan.safe or deep:
+            count = len(plan.safe) + (len(plan.orphans) if deep else 0)
+            total = plan.safe_size + (plan.orphan_size if deep else 0)
             self.summary_label.config(
-                text=f"可安全清理 {len(plan.safe)} 个旧版本（{_human(plan.safe_size)}）；"
-                     f"保留 {len(plan.referenced)} 个被引用的旧版本。")
+                text=f"将清理 {count} 个包（约 {_human(total)}）："
+                     f"旧版本 {len(plan.safe)} 个（{_human(plan.safe_size)}）"
+                     + (f"，未使用包 {len(plan.orphans)} 个（{_human(plan.orphan_size)}）"
+                        if deep else "")
+                     + f"；保留 {len(plan.referenced)} 个被引用的旧版本。")
         else:
             self.summary_label.config(text="当前没有可安全清理的旧版本。")
 
@@ -180,25 +238,32 @@ class RedundancyCleanupDialog:
 
     # ------------------------------------------------------------------
     def _confirm(self):
-        if not self.plan or not self.plan.safe or self._busy:
+        if not self.plan or not (self.plan.safe or self.plan.orphans) or self._busy:
             return
+        deep = bool(self.deep_var.get() and self.plan.orphans)
+        count = len(self.plan.safe) + (len(self.plan.orphans) if deep else 0)
+        total = self.plan.safe_size + (self.plan.orphan_size if deep else 0)
         message = (
-            f"将永久删除 {len(self.plan.safe)} 个旧版本，释放约 {_human(self.plan.safe_size)}。\n\n"
-            f"每个包保留最高版本；仍被其他包引用的旧版本（{len(self.plan.referenced)} 个）不会删除。\n\n"
-            f"确定继续吗？"
+            f"将永久删除 {count} 个包，释放约 {_human(total)}。\n\n"
+            f"旧版本：{len(self.plan.safe)} 个（每个包保留最高版本，被引用的旧版本不删）\n"
         )
+        if deep:
+            message += (f"\n⚠ 深度清理会额外删除 {len(self.plan.orphans)} 个"
+                        f"没有任何场景使用的包（{_human(self.plan.orphan_size)}），"
+                        f"其中可能包含你会在游戏里手动使用的服装/头发/插件。\n")
+        message += "\n确定继续吗？"
         if not messagebox.askyesno("确认清理", message, parent=self.dialog):
             return
         self._set_busy(True, "正在删除...")
 
-        def progress(done, total, name):
-            percent = int(done * 100 / total) if total else 0
+        def progress(done, total_count, name):
+            percent = int(done * 100 / total_count) if total_count else 0
             self.parent.after(0, lambda: self.status_label.config(
-                text=f"正在删除 {done}/{total}（{percent}%）"))
+                text=f"正在删除 {done}/{total_count}（{percent}%）"))
 
         def work():
             try:
-                result = self.analyzer.execute_cleanup(progress=progress)
+                result = self.analyzer.execute_cleanup(include_orphans=deep, progress=progress)
             except Exception as exc:  # noqa: BLE001
                 self.parent.after(0, lambda: self._on_error(str(exc)))
                 return
@@ -208,7 +273,9 @@ class RedundancyCleanupDialog:
 
     def _on_done(self, result):
         self._set_busy(False)
-        message = f"已删除 {len(result['removed'])} 个旧版本，释放 {_human(result['freed'])}。"
+        message = f"已删除 {len(result['removed'])} 个包，释放 {_human(result['freed'])}。"
+        if result.get('orphans_removed'):
+            message += f"\n其中未使用包 {result['orphans_removed']} 个。"
         if result['failed']:
             names = '、'.join(name for name, _ in result['failed'][:5])
             message += (f"\n\n{len(result['failed'])} 个文件删除失败（可能被占用），"

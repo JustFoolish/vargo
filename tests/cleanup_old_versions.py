@@ -33,14 +33,15 @@ def human(size: int) -> str:
 
 
 def print_plan(plan):
-    print(f'\n可安全清理: {len(plan.safe)} 个，{human(plan.safe_size)}')
+    print(f'\n可安全清理的旧版本: {len(plan.safe)} 个，{human(plan.safe_size)}')
     print(f'保留（仍被引用）: {len(plan.referenced)} 个，{human(plan.referenced_size)}')
+    print(f'深度清理候选（无任何场景使用的非场景包）: {len(plan.orphans)} 个，{human(plan.orphan_size)}')
     if plan.skipped:
         print(f'跳过: {len(plan.skipped)} 个（保留版本文件不可读）')
     if plan.content_scanned < plan.content_total:
         print(f'⚠ 内容级检查未完成: {plan.content_scanned}/{plan.content_total}')
 
-    print('\n--- 将删除 ---')
+    print('\n--- 将删除的旧版本 ---')
     for item in plan.safe[:30]:
         print(f'  {human(item.size):>9}  {item.name}  → 保留 {item.keep_name}')
     if len(plan.safe) > 30:
@@ -53,6 +54,12 @@ def print_plan(plan):
     if len(plan.referenced) > 15:
         print(f'  ... 共 {len(plan.referenced)} 个')
 
+    print('\n--- 深度清理候选（默认不删）---')
+    for item in plan.orphans[:15]:
+        print(f'  {human(item.size):>9}  {item.name}  [{item.var_type}]')
+    if len(plan.orphans) > 15:
+        print(f'  ... 共 {len(plan.orphans)} 个')
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -60,6 +67,8 @@ def main():
     parser.add_argument('--scan-content', action='store_true')
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--yes', action='store_true')
+    parser.add_argument('--include-orphans', action='store_true',
+                        help='深度清理：同时删除没有任何场景使用的非场景包（有风险）')
     args = parser.parse_args()
 
     if args.apply:
@@ -70,8 +79,10 @@ def main():
         analyzer = RedundancyAnalyzer(db, ADDON_DIR)
         plan = analyzer.plan_cleanup()
         print_plan(plan)
-        result = analyzer.execute_cleanup()
+        result = analyzer.execute_cleanup(include_orphans=args.include_orphans)
         print(f'\n已删除 {len(result["removed"])} 个，释放 {human(result["freed"])}')
+        if result.get('orphans_removed'):
+            print(f'其中深度清理 {result["orphans_removed"]} 个未使用包')
         if result['failed']:
             print(f'失败 {len(result["failed"])} 个: {result["failed"][:5]}')
         return 0 if not result['failed'] else 1
