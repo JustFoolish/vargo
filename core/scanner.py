@@ -82,6 +82,10 @@ class Scanner:
             except VarParseError as exc:
                 errors.append(f'{filename}: {exc}')
                 continue
+            if var_info.name.lower() in existing_names:
+                # 文件名与 meta 里的包名可能不同（如 14mhz.Plugin-XXX.3.var），
+                # 解析出的名字已在库中就不再重复处理
+                continue
             var_info.file_path = path
             var_info.installed_at = self._get_file_mtime(path)
             var_info.file_size = self._get_file_size(path)
