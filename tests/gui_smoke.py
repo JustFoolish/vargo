@@ -52,5 +52,27 @@ print('config dialog passwords:', cfg_dialog._read_passwords())
 print('config dialog required height:', cfg_dialog.dialog.winfo_reqheight())
 cfg_dialog.dialog.destroy()
 
+# ==== 删除确认对话框（含深度检查覆盖率提示） ====
+from gui.delete_dialog import BatchDeleteConfirmDialog, DeleteConfirmDialog  # noqa: E402
+from models import BatchDeletionPlan  # noqa: E402
+
+dlg = DeleteConfirmDialog(
+    root, 'Demo.Var.1',
+    {'name': 'Demo.Var.1', 'dependencies': [], 'dependents': [], 'creator': 'Demo',
+     'package_name': 'Var'},
+    [], [], {}, content_coverage=(10, 20))
+dlg.dialog.update()
+dlg.dialog.destroy()
+print('delete dialog OK')
+
+batch_plan = BatchDeletionPlan(batch_id='b1', source_path='x.zip', source_type='zip',
+                               imported_at='2026-10-25', main_vars=['Demo.Var.1'],
+                               batch_scope=['Demo.Var.1'], deletable_vars=['Demo.Var.1'],
+                               content_scanned=5, content_total=20)
+bdlg = BatchDeleteConfirmDialog(root, batch_plan)
+bdlg.dialog.update()
+bdlg.dialog.destroy()
+print('batch delete dialog OK')
+
 root.destroy()
 print('GUI smoke OK')

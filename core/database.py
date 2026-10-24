@@ -14,7 +14,8 @@ class Database:
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.Connection(self.db_path)
+        # 后台内容扫描与 UI 操作可能并发访问，放宽锁等待
+        conn = sqlite3.Connection(self.db_path, timeout=30)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -67,11 +68,27 @@ class Database:
                     PRIMARY KEY (batch_id, var_name)
                 );
 
+                CREATE TABLE IF NOT EXISTS content_refs (
+                    depender TEXT NOT NULL,
+                    dependee TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (depender, dependee, source)
+                );
+
+                CREATE TABLE IF NOT EXISTS content_scan (
+                    var_name TEXT PRIMARY KEY,
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    mtime REAL NOT NULL DEFAULT 0,
+                    scanned_at TIMESTAMP
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_vars_name ON vars(name);
                 CREATE INDEX IF NOT EXISTS idx_dep_depender ON dependency_graph(depender);
                 CREATE INDEX IF NOT EXISTS idx_dep_dependee ON dependency_graph(dependee);
                 CREATE INDEX IF NOT EXISTS idx_batch_vars_name ON batch_vars(var_name);
                 CREATE INDEX IF NOT EXISTS idx_batch_vars_batch ON batch_vars(batch_id);
+                CREATE INDEX IF NOT EXISTS idx_content_refs_depender ON content_refs(depender);
+                CREATE INDEX IF NOT EXISTS idx_content_refs_dependee ON content_refs(dependee);
             """)
 
             # 兼容迁移：添加新列
@@ -125,6 +142,9 @@ class Database:
     def remove_var(self, var_name: str) -> bool:
         with self._get_connection() as conn:
             cursor = conn.execute("DELETE FROM vars WHERE name = ?", (var_name,))
+            # 内容级引用缓存跟随 var 一起清理
+            conn.execute("DELETE FROM content_refs WHERE depender = ?", (var_name,))
+            conn.execute("DELETE FROM content_scan WHERE var_name = ?", (var_name,))
             return cursor.rowcount > 0
 
     def get_var(self, var_name: str) -> Optional[VarInfo]:
@@ -471,6 +491,56 @@ class Database:
             return [DependencyEdge(row['depender'], row['dependee']) for row in rows]
 
     # ============================================================
+    # 内容级引用（场景/预设 JSON 里的 "Creator.Package.1:/..." UID）
+    # ============================================================
+
+    def replace_content_refs(self, depender: str, refs: List[Tuple[str, str]]):
+        """整体替换某个 var 的内容级引用。refs: [(dependee, source_file), ...]"""
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM content_refs WHERE depender = ?", (depender,))
+            if refs:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO content_refs (depender, dependee, source) VALUES (?, ?, ?)",
+                    [(depender, dependee, source) for dependee, source in refs],
+                )
+
+    def get_all_content_refs(self) -> List[Tuple[str, str]]:
+        """所有 (depender, dependee) 内容引用边。"""
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT depender, dependee FROM content_refs"
+            ).fetchall()
+            return [(row['depender'], row['dependee']) for row in rows]
+
+    def get_content_refs(self, depender: str) -> List[Tuple[str, str]]:
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT dependee, source FROM content_refs WHERE depender = ?",
+                (depender,),
+            ).fetchall()
+            return [(row['dependee'], row['source']) for row in rows]
+
+    def mark_content_scanned(self, var_name: str, file_size: int, mtime: float):
+        with self._get_connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO content_scan (var_name, file_size, mtime, scanned_at) "
+                "VALUES (?, ?, ?, ?)",
+                (var_name, file_size, mtime, datetime.now().isoformat()),
+            )
+
+    def get_content_scan_states(self) -> dict:
+        """var_name -> (file_size, mtime)。"""
+        with self._get_connection() as conn:
+            rows = conn.execute("SELECT var_name, file_size, mtime FROM content_scan").fetchall()
+            return {row['var_name']: (row['file_size'], row['mtime']) for row in rows}
+
+    def clear_content_cache(self):
+        """清空内容级扫描缓存（下次会全量重扫）。"""
+        with self._get_connection() as conn:
+            conn.execute("DELETE FROM content_refs")
+            conn.execute("DELETE FROM content_scan")
+
+    # ============================================================
     # 维护操作
     # ============================================================
 
@@ -481,6 +551,8 @@ class Database:
                 DELETE FROM vars;
                 DELETE FROM import_records;
                 DELETE FROM dependency_graph;
+                DELETE FROM content_refs;
+                DELETE FROM content_scan;
             """)
 
     def rebuild_from_directory(self, addon_packages_dir: str, var_files: List[Tuple[str, VarInfo]]):

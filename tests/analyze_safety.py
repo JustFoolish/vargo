@@ -365,9 +365,16 @@ def main():
     parser.add_argument('--sample', type=int, default=0, help='模拟删除的场景数，0 表示全部')
     parser.add_argument('--content-sample', type=int, default=40)
     parser.add_argument('--verify', type=int, default=0, help='用真实 Remover 校验前 N 个场景')
+    parser.add_argument('--scan-content', action='store_true',
+                        help='先做内容级深度扫描（只写临时数据库副本）')
     args = parser.parse_args()
 
     db = load_db_copy()
+    if args.scan_content:
+        from core.content_scanner import ContentScanner
+        print('内容级深度扫描中（只写临时数据库副本）...')
+        stats = ContentScanner(db, ADDON_DIR).scan_pending()
+        print(f'  扫描 {stats["scanned"]} 个 var，引用 {stats["refs"]} 条，错误 {stats["errors"]} 个')
     rows = check_drift(db)
     graph = Graph(db, rows)
     if args.verify:

@@ -76,11 +76,24 @@ python tests/diagnose_zip.py "D:\path\to\pack.zip" --extract
 
 ### 依赖与删除安全
 VaM 的依赖规则是"最低版本"：场景声明 `Creator.Package.4` 时，安装了 `.5`、`.6`
-也算满足。vargo 现在按这个规则判断依赖者与删除保护，并额外用
-`tests/analyze_safety.py` 做了整库体检（只读：数据库复制到临时目录后分析）：
+也算满足。vargo 现在按这个规则判断依赖者与删除保护，并且除了 meta.json 的
+`dependencies`，还会扫描场景/预设 JSON 里的 UID 引用
+（`Creator.Package.3:/Custom/...`），这些引用不一定写在 meta 里。
+
+内容级扫描是增量缓存的：第一次约 2 分钟（只读 .var），之后启动只校验文件大小/
+修改时间；新导入的 var 会在后台自动补扫。扫描未完成时，删除对话框会提示覆盖率。
+
+手动触发或刷新深度检查缓存：
 
 ```bash
-python tests/analyze_safety.py --sample 0
+python tests/scan_content.py          # 增量扫描 vargo.db
+python tests/scan_content.py --reset  # 清空缓存后全量重扫
+```
+
+整库体检（只读：数据库复制到临时目录后分析）：
+
+```bash
+python tests/analyze_safety.py --sample 0 --scan-content
 ```
 
 体检内容：数据库/磁盘一致性（幽灵记录、未扫描文件）、删除计划是否会破坏

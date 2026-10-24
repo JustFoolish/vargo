@@ -6,13 +6,15 @@ class DeleteConfirmDialog:
     def __init__(self, parent, var_name: str, var_info: dict, deletable_deps: list,
                  protected_deps: list, protected_with_dependents: dict,
                  on_confirm=None, on_cancel=None,
-                 batch_id: str = None, batch_vars: list = None):
+                 batch_id: str = None, batch_vars: list = None,
+                 content_coverage: tuple = None):
         self.parent = parent
         self.var_name = var_name
         self.var_info = var_info
         self.deletable_deps = deletable_deps
         self.protected_deps = protected_deps
         self.protected_with_dependents = protected_with_dependents
+        self.content_coverage = content_coverage
         self.on_confirm = on_confirm
         self.on_cancel = on_cancel
         self.result = False
@@ -148,6 +150,12 @@ class DeleteConfirmDialog:
 
         # === 顶部警告 ===
         warnings = []
+        if self.content_coverage:
+            scanned, total = self.content_coverage
+            if total and scanned < total:
+                warnings.append(
+                    f"🔍 内容级深度检查尚未完成（{scanned}/{total}），"
+                    f"场景/预设里的 UID 引用可能漏检")
         if has_dependents:
             dep_names = [d.get('name', '?') for d in dependents]
             warnings.append(f"⚠ 该 Var 被 {len(dependents)} 个其他 Var 依赖，删除将导致它们无法正常工作！")
@@ -433,10 +441,22 @@ class BatchDeleteConfirmDialog:
         plan = self.plan
         has_protected = len(plan.protected_vars) > 0
 
+        content_scanned = getattr(plan, 'content_scanned', 0)
+        content_total = getattr(plan, 'content_total', 0)
+        coverage_complete = (not content_total) or content_scanned >= content_total
+        coverage_note = ''
+        if not coverage_complete:
+            coverage_note = (f"\n🔍 内容级深度检查尚未完成"
+                             f"（{content_scanned}/{content_total}），可能漏检 UID 引用")
+
         # 顶部警告
         if has_protected:
             self.warning_label.config(
-                text=f"⚠ {len(plan.protected_vars)} 个 Var 被批次外的其他 Var 依赖，将被保护（不删除）")
+                text=f"⚠ {len(plan.protected_vars)} 个 Var 被批次外的其他 Var 依赖，将被保护（不删除）"
+                + coverage_note)
+        elif not coverage_complete:
+            self.warning_label.config(
+                text="ℹ 未发现外部依赖（内容级深度检查尚未完成）" + coverage_note)
         else:
             self.warning_label.config(
                 text="✓ 批次内所有 Var 均无外部依赖，可全部安全删除")

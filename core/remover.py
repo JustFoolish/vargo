@@ -94,6 +94,8 @@ class Remover:
             batch_vars=batch_vars,
             blocked_reason=blocked_reason,
             missing_file=not installed,
+            content_scanned=index.content_scanned,
+            content_total=index.content_total,
         )
 
     def _batch_info(self, main_var_name: str) -> Tuple[Optional[str], List[str]]:
@@ -228,6 +230,8 @@ class Remover:
             deletable_vars=deletable,
             protected_vars=protected,
             protected_with_dependents=protected_with_dependents,
+            content_scanned=index.content_scanned,
+            content_total=index.content_total,
         )
 
     def execute_batch_deletion(self, plan: BatchDeletionPlan) -> Tuple[bool, str]:

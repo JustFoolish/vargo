@@ -39,6 +39,7 @@ from core.database import Database
 from core.importer import Importer, ImportResult
 from core.remover import Remover
 from core.scanner import Scanner
+from core.content_scanner import ContentScanner
 from core.var_parser import VarParser
 from gui.canvas_list import VarCanvas
 from gui.detail_panel import DetailPanel
@@ -75,6 +76,8 @@ class VargoApp:
         self.scanner: Optional[Scanner] = None
         self.importer: Optional[Importer] = None
         self.remover: Optional[Remover] = None
+        self.content_scanner: Optional[ContentScanner] = None
+        self._content_scan_running = False
 
         self.current_import_result: Optional[ImportResult] = None
         self.current_import_dir: Optional[str] = None
@@ -527,6 +530,7 @@ class VargoApp:
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"库一致性检查失败: {exc}")
             self._refresh_var_list()
+            self._start_content_scan()
 
         self._update_title()
 
@@ -544,6 +548,7 @@ class VargoApp:
         self.scanner = None
         self.importer = None
         self.remover = None
+        self.content_scanner = None
 
     def _setup_database(self, db_path: str, addon_dir: str):
         try:
@@ -552,8 +557,44 @@ class VargoApp:
             self.scanner = Scanner(self.db, addon_dir)
             self.importer = Importer(self.db, addon_dir, zip_password)
             self.remover = Remover(self.db, addon_dir)
+            self.content_scanner = ContentScanner(self.db, addon_dir)
         except Exception as e:
             messagebox.showerror("错误", f"数据库初始化失败: {e}", parent=self.root)
+
+    # -------- 内容级深度检查（后台增量扫描） --------
+
+    def _start_content_scan(self):
+        if not self.content_scanner or self._content_scan_running or self.is_scanning:
+            return
+        self._content_scan_running = True
+
+        def progress(done, total):
+            self.root.after(0, lambda: self._on_content_scan_progress(done, total))
+
+        def work():
+            stats = {}
+            try:
+                stats = self.content_scanner.scan_pending(progress=progress)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"内容级深度检查失败: {exc}")
+            self.root.after(0, lambda: self._on_content_scan_done(stats))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_content_scan_progress(self, done: int, total: int):
+        self.status_label.config(text=f"内容级深度检查 {done}/{total}...")
+
+    def _on_content_scan_done(self, stats: dict):
+        self._content_scan_running = False
+        if self.remover:
+            self.remover.invalidate()
+        scanned = stats.get('scanned', 0) if isinstance(stats, dict) else 0
+        if scanned:
+            logger.info(f"内容级深度检查完成: 扫描 {scanned} 个 var，"
+                        f"收集引用 {stats.get('refs', 0)} 条")
+        current = self.status_label.cget('text')
+        if current.startswith("内容级深度检查"):
+            self.status_label.config(text="")
 
     def _create_progress_dialog(self):
         self.progress_window = Toplevel(self.root)
@@ -670,6 +711,7 @@ class VargoApp:
 
         if self.remover:
             self.remover.invalidate()
+        self._start_content_scan()
         self.status_label.config(text=f"已加载 {success} / {total} 个 Var")
         self._refresh_var_list()
 
@@ -697,6 +739,7 @@ class VargoApp:
             self._refresh_var_list()
 
         self._update_title()
+        self._start_content_scan()
 
     def _open_config(self):
         ConfigDialog(self.root, self.config_path, self.on_config_changed, self._reinit_and_scan)
@@ -781,6 +824,7 @@ class VargoApp:
              "  • 被其他 var 依赖的 var 受级联保护，不会被删除\n"
              "  • 版本按 VaM 规则判断：声明 X.4 时装有 X.5/X.6 也算满足，不会误删\n"
              "  • 删除前会先模拟删除并复查，仍被需要的版本会自动保留\n"
+             "  • 后台会做内容级深度检查（扫描场景/预设 JSON 里的 UID 引用），完成后保护更准确\n"
              "  • 不可删除的 var 会显示依赖者列表，可点击跳转查看\n"
              "  • 溯源删除：撤销某次资料包导入操作，批次内部依赖互不保护"),
             ("📋 类型分类",
@@ -1368,6 +1412,7 @@ class VargoApp:
         self.status_label.config(text="")
         if self.remover:
             self.remover.invalidate()
+        self._start_content_scan()
         self.drop_enabled = True
         self.drop_frame.configure(bg=self.colors['drop_zone'])
         self.drop_label.configure(fg=self.colors['text_secondary'])
@@ -1614,6 +1659,7 @@ class VargoApp:
             on_confirm=on_confirm,
             batch_id=plan.batch_id,
             batch_vars=plan.batch_vars,
+            content_coverage=(plan.content_scanned, plan.content_total),
         )
         dialog.show()
 

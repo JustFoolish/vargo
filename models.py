@@ -84,6 +84,9 @@ class DeletionPlan:
     blocked_reason: str = ""
     # 数据库有记录但磁盘文件已不存在（幽灵记录），删除只会清理数据库
     missing_file: bool = False
+    # 内容级深度检查覆盖率（已扫描 / 总数），未完成时可能漏检 UID 引用
+    content_scanned: int = 0
+    content_total: int = 0
 
 
 @dataclass
@@ -98,3 +101,6 @@ class BatchDeletionPlan:
     deletable_vars: List[str] = field(default_factory=list)  # 可安全删除的 var
     protected_vars: List[str] = field(default_factory=list)  # 受保护的 var（被外部依赖）
     protected_with_dependents: Dict[str, List[str]] = field(default_factory=dict)  # 受保护原因
+    # 内容级深度检查覆盖率（已扫描 / 总数）
+    content_scanned: int = 0
+    content_total: int = 0

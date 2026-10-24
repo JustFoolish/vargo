@@ -27,6 +27,8 @@ class Package:
     name: str
     path: str
     dependencies: List[str] = field(default_factory=list)
+    #: 场景/预设 JSON 里的 UID 引用（meta 之外的实际使用）
+    content_deps: List[str] = field(default_factory=list)
     in_db: bool = True
 
 
@@ -43,14 +45,23 @@ class SafetyPlan:
 
 class LibraryIndex:
     def __init__(self, packages: Dict[str, Package], ghosts: List[str],
-                 unscanned: List[str], parse_errors: List[str] = None):
+                 unscanned: List[str], parse_errors: List[str] = None,
+                 content_scanned: int = 0, content_total: int = 0):
         self.packages = packages
         self.ghosts = ghosts
         self.unscanned = unscanned
         self.parse_errors = parse_errors or []
+        self.content_scanned = content_scanned
+        self.content_total = content_total
         self.by_base: Dict[str, List[str]] = {}
         for package in packages.values():
             self.by_base.setdefault(versioning.base_name(package.name).lower(), []).append(package.name)
+
+        #: 每个 var 的完整需求 = meta 依赖 + 内容级 UID 引用
+        self.requirements: Dict[str, List[str]] = {
+            name: list(dict.fromkeys(list(pkg.dependencies) + list(pkg.content_deps)))
+            for name, pkg in packages.items()
+        }
 
     # ------------------------------------------------------------------
     # 构建
@@ -63,10 +74,19 @@ class LibraryIndex:
         parse_errors: List[str] = []
         known_files = set()
 
+        content_map: Dict[str, set] = {}
+        try:
+            for depender, dependee in database.get_all_content_refs():
+                content_map.setdefault(depender, set()).add(dependee)
+        except Exception:  # noqa: BLE001 - 旧数据库没有表时降级为仅 meta 依赖
+            content_map = {}
+
         for var in database.get_all_vars():
             path = var.file_path
             if path and os.path.exists(path):
-                packages[var.name] = Package(var.name, path, list(var.dependencies or []), in_db=True)
+                packages[var.name] = Package(
+                    var.name, path, list(var.dependencies or []),
+                    sorted(content_map.get(var.name, ())), in_db=True)
                 known_files.add(os.path.normcase(os.path.abspath(path)))
             else:
                 ghosts.append(var.name)
@@ -88,10 +108,15 @@ class LibraryIndex:
                 if info.name in packages:
                     # 同名文件已在索引中（数据库路径不同），以磁盘文件为准
                     continue
-                packages[info.name] = Package(info.name, path, list(info.dependencies or []), in_db=False)
+                packages[info.name] = Package(
+                    info.name, path, list(info.dependencies or []),
+                    sorted(content_map.get(info.name, ())), in_db=False)
                 unscanned.append(info.name)
 
-        return cls(packages, ghosts, unscanned, parse_errors)
+        states = database.get_content_scan_states()
+        content_scanned = sum(1 for name in packages if name in states)
+        return cls(packages, ghosts, unscanned, parse_errors,
+                   content_scanned=content_scanned, content_total=len(packages))
 
     # ------------------------------------------------------------------
     # 查询
@@ -103,6 +128,10 @@ class LibraryIndex:
     def deps_of(self, name: str) -> List[str]:
         package = self.packages.get(name)
         return package.dependencies if package else []
+
+    def requirements_of(self, name: str) -> List[str]:
+        """删除评估用的完整需求：meta 依赖 + 内容级 UID 引用。"""
+        return self.requirements.get(name, [])
 
     def satisfied(self, dep: str, available: Set[str]) -> bool:
         """在 available 集合里，dep 是否被满足（VaM 规则）。"""
@@ -127,12 +156,13 @@ class LibraryIndex:
         return max(candidates, key=versioning.version_of)
 
     def dependents_of(self, name: str) -> List[str]:
-        """哪些已安装 var 依赖 name（版本感知）。"""
+        """哪些已安装 var 依赖 name（版本感知，含内容级引用）。"""
         result = []
         for package in self.packages.values():
             if package.name == name:
                 continue
-            if any(versioning.dep_satisfied_by(dep, name) for dep in package.dependencies):
+            if any(versioning.dep_satisfied_by(dep, name)
+                   for dep in self.requirements_of(package.name)):
                 result.append(package.name)
         return sorted(result)
 
@@ -153,7 +183,7 @@ class LibraryIndex:
         while changed:
             changed = False
             for var_name in list(keep):
-                for dep in self.deps_of(var_name):
+                for dep in self.requirements_of(var_name):
                     if self.satisfied(dep, keep):
                         continue
                     if not self.satisfied(dep, before):
