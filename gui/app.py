@@ -35,6 +35,7 @@ except ImportError:
     HAS_PIL = False
 
 from core.zip_extractor import ZipExtractor, ZipError
+from core import versioning
 from core.database import Database
 from core.importer import Importer, ImportResult
 from core.remover import Remover
@@ -1339,7 +1340,7 @@ class VargoApp:
             children.append(creator_lbl)
             creator_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
 
-            fill = self._import_missing_fills.get(var.name)
+            fill = self._main_recommendation(var)
             if fill:
                 dependers = sorted({d for d, _ in fill})
                 rec_text = f" ★ 推荐（补齐 {len(fill)} 个缺失依赖"
@@ -1396,6 +1397,21 @@ class VargoApp:
             self.var_selector_frame.pack_forget()
 
         self._update_preview_for_selected_var()
+
+    def _main_recommendation(self, var):
+        """某个主 var 导入后会连带补齐的缺失依赖（主 var 自身或其直接依赖）。"""
+        fills = self._import_missing_fills
+        if not fills:
+            return []
+        pairs = list(fills.get(var.name, []))
+        if var.dependencies:
+            for candidate, candidate_pairs in fills.items():
+                if candidate == var.name:
+                    continue
+                if any(versioning.dep_satisfied_by(dep, candidate)
+                       for dep in var.dependencies):
+                    pairs.extend(candidate_pairs)
+        return pairs
 
     def _on_var_selector_changed(self, event):
         if not self.current_import_result:
