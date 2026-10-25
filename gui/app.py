@@ -1312,7 +1312,7 @@ class VargoApp:
                 text=f"★ 本包可补齐 {len(self._import_missing_fills)} 个缺失依赖，推荐导入")
             self.import_recommend_label.config(
                 text=f"★ 推荐导入：本包包含 {len(self._import_missing_fills)} 个"
-                     f"库内缺失依赖；可勾选下方『仅补齐依赖』只保留依赖")
+                     f"库内缺失依赖；导入只补依赖，不覆盖已有场景")
             self.import_recommend_label.pack(fill='x', padx=15, pady=(6, 0),
                                              before=self.drop_frame)
         else:
@@ -1328,7 +1328,13 @@ class VargoApp:
 
         # 创建新的彩色标签
         for idx, var in enumerate(result.main_vars):
-            is_exists = self.db and self.db.get_var(var.name)
+            is_exists = self._main_var_exists(var)
+            missing_deps = []
+            if is_exists and self.remover:
+                try:
+                    missing_deps = self.remover.missing_dependencies(var.name)
+                except Exception:
+                    missing_deps = []
             project_label = f"[{var.project_name}] " if var.project_name else ""
 
             frame = tk.Frame(self.selector_frame, bg=self.colors['bg_secondary'])
@@ -1360,7 +1366,7 @@ class VargoApp:
             creator_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
 
             fill = self._main_recommendation(var)
-            if fill:
+            if fill and not is_exists:
                 dependers = sorted({d for d, _ in fill})
                 rec_text = f" ★ 推荐（补齐 {len(fill)} 个缺失依赖"
                 if dependers:
@@ -1373,10 +1379,16 @@ class VargoApp:
                 children.append(rec_lbl)
                 rec_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
 
-            # EXISTS标签（红色）
+            # EXISTS标签（红色）／已存在但缺依赖（橙色）
             if is_exists:
-                exists_lbl = tk.Label(frame, text=" [EXISTS]", bg=self.colors['bg_secondary'],
-                                     fg=self.colors['accent_red'], font=('Segoe UI', 10, 'bold'))
+                if missing_deps:
+                    exists_text = f" [已存在·缺{len(missing_deps)}依赖]"
+                    exists_color = self.colors['accent_orange']
+                else:
+                    exists_text = " [已存在]"
+                    exists_color = self.colors['accent_red']
+                exists_lbl = tk.Label(frame, text=exists_text, bg=self.colors['bg_secondary'],
+                                     fg=exists_color, font=('Segoe UI', 10, 'bold'))
                 exists_lbl.pack(side='left')
                 children.append(exists_lbl)
                 exists_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
@@ -1418,6 +1430,13 @@ class VargoApp:
         self._update_preview_for_selected_var()
         self._update_keep_deps_check()
 
+    def _main_var_exists(self, var) -> bool:
+        """以磁盘文件为准判断主 var 是否已安装。"""
+        if not self.db or not var:
+            return False
+        record = self.db.get_var(var.name)
+        return bool(record and record.file_path and os.path.exists(record.file_path))
+
     def _main_recommendation(self, var):
         """某个主 var 导入后会连带补齐的缺失依赖。"""
         fills = self._import_missing_fills
@@ -1447,10 +1466,7 @@ class VargoApp:
         if not main:
             return
         fills = self._main_recommendation(main)
-        exists = False
-        if self.db:
-            record = self.db.get_var(main.name)
-            exists = bool(record and record.file_path and os.path.exists(record.file_path))
+        exists = self._main_var_exists(main)
         enabled = bool(fills) and not exists
         self.keep_deps_only_check.config(state='normal' if enabled else 'disabled')
         if exists and fills:
@@ -1496,6 +1512,15 @@ class VargoApp:
         result = self.current_import_result
         main_var = result.selected_main_var
 
+        main_exists = self._main_var_exists(main_var)
+        main_missing = []
+        if main_exists and self.remover:
+            try:
+                main_missing = self.remover.missing_dependencies(main_var.name)
+            except Exception:
+                main_missing = []
+        main_fill = self._main_recommendation(main_var) if main_exists else []
+
         preview_lines = []
         fills = getattr(self, '_import_missing_fills', {})
         if fills:
@@ -1515,8 +1540,17 @@ class VargoApp:
         main_vt = result.var_types.get(main_var.name)
         type_label_str = f"[{main_vt.value}]" if main_vt else ""
         preview_lines.append(f"Main Var: {type_label_str} {main_var.name}")
-        if result.main_var_exists:
-            preview_lines.append("⚠️ 主Var已存在，将只导入新依赖")
+        if main_exists:
+            if main_missing:
+                preview_lines.append(
+                    f"⚠️ 主Var已存在，但缺 {len(main_missing)} 个依赖；"
+                    f"本次导入会补齐依赖（不会覆盖已有场景）")
+                if main_fill:
+                    preview_lines.append("   本包含其中可补齐的依赖，可以直接点「补齐依赖」")
+                else:
+                    preview_lines.append("   本包不包含这些缺失依赖，导入无法补齐")
+            else:
+                preview_lines.append("⚠️ 主Var已存在，将只导入新依赖")
         preview_lines.append(f"Creator: {main_var.creator}")
         preview_lines.append(f"Package: {main_var.package_name}")
         preview_lines.append("")
@@ -1561,6 +1595,13 @@ class VargoApp:
         self.preview_text.tag_config('warning', foreground=self.colors['accent_orange'])
         self.preview_text.tag_config('recommend', foreground=self.colors['accent_green'])
         self.preview_text.config(state='disabled')
+
+        try:
+            self.import_btn.config(
+                text="✓ 补齐依赖"
+                if (main_exists and main_missing and main_fill) else "✓ 确认导入")
+        except Exception:
+            pass
 
     def _show_import_detail(self):
         if not self.current_import_result:

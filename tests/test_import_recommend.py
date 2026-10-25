@@ -131,3 +131,34 @@ def test_import_scene_then_delete_keeps_filled_dependency(tmp_path):
     assert db.get_var('New.Scene.1') is None
     assert remover.dependency_summary('Installed.Scene.1') == (1, 0)
 
+
+def test_reimport_fills_deps_of_existing_scene_without_overwriting_it(tmp_path):
+    """已存在的场景缺依赖时，重新导入同一个包只补依赖、不覆盖场景。"""
+    db, addon = build_library(tmp_path, [
+        ('Scene.Existing.1', ('Dep.Pack.1',), True),
+    ])
+    scene_path = os.path.join(addon, 'Scene.Existing.1.var')
+    with open(scene_path, 'rb') as handle:
+        scene_bytes = handle.read()
+    scene_mtime = os.path.getmtime(scene_path)
+
+    incoming = tmp_path / 'incoming'
+    make_var(str(incoming), 'Scene.Existing.1', ('Dep.Pack.1',), True)
+    make_var(str(incoming), 'Dep.Pack.1')
+
+    importer = Importer(db, addon, '')
+    result = importer.analyze_import(str(incoming))
+    assert result.main_var_exists, '场景文件已存在，应判定为已存在'
+    assert 'Dep.Pack.1' in importer.find_missing_fills(result)
+
+    ok, _ = importer.execute_import(str(incoming), result)
+    assert ok
+    assert os.path.exists(os.path.join(addon, 'Dep.Pack.1.var')), '缺失依赖应被补上'
+    with open(scene_path, 'rb') as handle:
+        assert handle.read() == scene_bytes, '已有场景不应被重新覆盖'
+    assert os.path.getmtime(scene_path) == scene_mtime
+
+    remover = Remover(db, addon)
+    assert remover.dependency_summary('Scene.Existing.1') == (1, 0)
+
+

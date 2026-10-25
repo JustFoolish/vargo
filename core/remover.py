@@ -336,6 +336,11 @@ class Remover:
         missing = sum(1 for dep in dependencies if not index.best(dep))
         return len(dependencies), missing
 
+    def missing_dependencies(self, var_name: str) -> List[str]:
+        """返回当前无法解析的依赖声明列表。"""
+        index = self._get_index()
+        return [dep for dep in index.deps_of(var_name) if not index.best(dep)]
+
     def get_var_info(self, var_name: str) -> Optional[dict]:
         var = self.database.get_var(var_name)
         if not var:
