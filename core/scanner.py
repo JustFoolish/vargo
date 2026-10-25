@@ -71,6 +71,10 @@ class Scanner:
         if not os.path.isdir(self.addon_packages_dir):
             return removed, added, errors
 
+        renamed = self._normalize_var_names()
+        if renamed:
+            logger.info('规范化包名: %d 个 var 改为按文件名命名（VaM 规则）', len(renamed))
+
         existing_names = {name.lower() for name in self.database.get_all_var_names()}
         for filename in os.listdir(self.addon_packages_dir):
             if not filename.lower().endswith('.var'):
@@ -106,6 +110,42 @@ class Scanner:
                         removed_thumbs, pruned_edges)
 
         return removed, added, errors
+
+    def _normalize_var_names(self) -> List[Tuple[str, str]]:
+        """把旧数据里按 meta.json 命名的记录改成文件名命名。
+
+        VaM 的包 UID 来自文件名（缓存、依赖声明都是文件名风格），
+        meta.json 只用于展示。历史 DB 里两者不一致的记录会导致依赖匹配失败。
+        """
+        renamed: List[Tuple[str, str]] = []
+        existing = {var.name: var for var in self.database.get_all_vars()}
+        for name, var in list(existing.items()):
+            path = var.file_path
+            if not (path and os.path.exists(path)):
+                continue
+            filename = os.path.basename(path)
+            stem = filename[:-4] if filename.lower().endswith('.var') else filename
+            if stem == name:
+                continue
+            if stem in existing:
+                # 已经存在文件名命名的记录（同一文件两条记录），删掉旧记录
+                self.database.remove_var(name)
+                self.database.remove_dependencies_for(name)
+                existing.pop(name, None)
+                renamed.append((name, stem))
+                continue
+            if not self.database.rename_var(name, stem):
+                continue
+            existing[stem] = existing.pop(name)
+            renamed.append((name, stem))
+            old_thumb = os.path.join(self.thumbnail_dir, name + '.thumb.jpg')
+            new_thumb = os.path.join(self.thumbnail_dir, stem + '.thumb.jpg')
+            if os.path.exists(old_thumb) and not os.path.exists(new_thumb):
+                try:
+                    os.replace(old_thumb, new_thumb)
+                except OSError:
+                    pass
+        return renamed
 
     def _cleanup_orphan_thumbnails(self) -> int:
         """删除没有对应 var 的缩略图（幽灵记录 / 已删除 var 留下的）。"""

@@ -57,17 +57,16 @@ class VarParser:
 
     @staticmethod
     def _get_var_name(meta: dict, file_path: str) -> str:
-        creator = meta.get('creatorName', 'Unknown')
-        package = meta.get('packageName', 'Unknown')
-        name = f"{creator}.{package}"
+        """包名以文件名为准（VaM 的包 UID 来自文件名，而不是 meta.json）。
 
+        例：文件名 ``Eosin.HandWristArmMorphs.2.var``、meta 里写的是
+        ``Hand Wrist Arm Morphs`` —— VaM 依赖/缓存用的都是文件名版本，
+        meta 只用于展示。用 meta 名会导致依赖匹配失败、重复导入等问题。
+        """
         filename = os.path.basename(file_path)
-        match = re.search(r'\.(\d+)\.var$', filename)
-        if match:
-            version = match.group(1)
-            name = f"{name}.{version}"
-
-        return name
+        if filename.lower().endswith('.var'):
+            filename = filename[:-4]
+        return filename
 
     @staticmethod
     def _extract_dependencies(meta: dict) -> List[str]:

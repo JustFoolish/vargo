@@ -86,6 +86,11 @@ VaM 的依赖规则是"最低版本"：场景声明 `Creator.Package.4` 时，�
 `dependencies`，还会扫描场景/预设 JSON 里的 UID 引用
 （`Creator.Package.3:/Custom/...`），这些引用不一定写在 meta 里。
 
+**包名以文件名为准**：VaM 的包 UID 来自 `.var` 文件名，meta.json 里的
+creator/package 只用于展示（例如 `Eosin.HandWristArmMorphs.3.var` 的 meta 写的是
+`Hand Wrist Arm Morphs`）。vargo 现在按文件名命名；启动对账会把历史数据库里按
+meta 名保存的记录自动改名，并同步依赖边、批次、缩略图，避免"已安装却显示缺失"。
+
 内容级扫描是增量缓存的：第一次约 2 分钟（只读 .var），之后启动只校验文件大小/
 修改时间；新导入的 var 会在后台自动补扫。扫描未完成时，删除对话框会提示覆盖率。
 

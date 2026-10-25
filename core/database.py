@@ -147,6 +147,26 @@ class Database:
             conn.execute("DELETE FROM content_scan WHERE var_name = ?", (var_name,))
             return cursor.rowcount > 0
 
+    def rename_var(self, old_name: str, new_name: str) -> bool:
+        """重命名 var，并同步依赖图/批次/内容缓存里的引用。"""
+        try:
+            with self._get_connection() as conn:
+                conn.execute("UPDATE OR REPLACE vars SET name = ? WHERE name = ?",
+                             (new_name, old_name))
+                conn.execute("UPDATE OR REPLACE dependency_graph SET depender = ? WHERE depender = ?",
+                             (new_name, old_name))
+                conn.execute("UPDATE OR REPLACE dependency_graph SET dependee = ? WHERE dependee = ?",
+                             (new_name, old_name))
+                conn.execute("UPDATE OR REPLACE batch_vars SET var_name = ? WHERE var_name = ?",
+                             (new_name, old_name))
+                conn.execute("UPDATE OR REPLACE content_refs SET depender = ? WHERE depender = ?",
+                             (new_name, old_name))
+                conn.execute("UPDATE OR REPLACE content_scan SET var_name = ? WHERE var_name = ?",
+                             (new_name, old_name))
+            return True
+        except sqlite3.Error:
+            return False
+
     def get_var(self, var_name: str) -> Optional[VarInfo]:
         with self._get_connection() as conn:
             row = conn.execute("SELECT * FROM vars WHERE name = ?", (var_name,)).fetchone()

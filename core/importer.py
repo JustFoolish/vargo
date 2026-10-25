@@ -283,7 +283,11 @@ class Importer:
             imported_deps: List[Tuple[VarInfo, str]] = []
 
             for dep in deps_to_import:
-                dep_src = VarParser.find_var_in_index(dep.name, var_index)
+                # 优先使用解析阶段记录的真实文件路径：meta 里的包名可能与文件名
+                # 不同（如 Eosin.HandWristArmMorphs.3.var 的 meta 写成带空格的名字）
+                dep_src = getattr(dep, 'file_path', None)
+                if not (dep_src and os.path.exists(dep_src)):
+                    dep_src = VarParser.find_var_in_index(dep.name, var_index)
                 if not dep_src:
                     # 在导入目录下搜索
                     dep_src = VarParser.find_var_file_by_name(dep.name, import_dir)
