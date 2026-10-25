@@ -95,6 +95,7 @@ class VargoApp:
         self.current_import_result: Optional[ImportResult] = None
         self.current_import_dir: Optional[str] = None
         self._import_missing_fills: dict = {}
+        self._import_updates: dict = {}
         self.is_scanning = False
         self.scan_cancelled = False
 
@@ -512,6 +513,7 @@ class VargoApp:
         self.keep_deps_only_check = tk.Checkbutton(
             btn_frame, text="仅补齐依赖（导入后删除该场景）",
             variable=self.keep_deps_only_var,
+            command=self._on_keep_option_toggle,
             bg=self.colors['bg_card'], fg=self.colors['accent_green'],
             selectcolor=self.colors['bg_secondary'],
             activebackground=self.colors['bg_card'],
@@ -520,6 +522,20 @@ class VargoApp:
             cursor='hand1')
         self.keep_deps_only_check.pack(side='left', padx=(10, 3))
         self.keep_deps_only_check.config(state='disabled')
+
+        self.delete_old_versions_var = tk.BooleanVar(value=False)
+        self.delete_old_versions_check = tk.Checkbutton(
+            btn_frame, text="导入后删除旧版本",
+            variable=self.delete_old_versions_var,
+            command=self._on_delete_old_toggle,
+            bg=self.colors['bg_card'], fg=self.colors['accent_blue'],
+            selectcolor=self.colors['bg_secondary'],
+            activebackground=self.colors['bg_card'],
+            activeforeground=self.colors['accent_blue'],
+            font=('Segoe UI', 9), bd=0, highlightthickness=0,
+            cursor='hand1')
+        self.delete_old_versions_check.pack(side='left', padx=(8, 3))
+        self.delete_old_versions_check.config(state='disabled')
 
         detail_card = self._make_card(right_container)
         detail_card.grid(row=1, column=0, sticky='nsew')
@@ -565,7 +581,7 @@ class VargoApp:
             self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
             self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
             self._update_preview_for_selected_var()
-            self._update_keep_deps_check()
+            self._refresh_import_option_states()
 
     def _on_label_double_clicked(self, idx):
         """标签双击事件"""
@@ -1095,6 +1111,7 @@ class VargoApp:
 
     def _reset_import_recommendation(self):
         self._import_missing_fills = {}
+        self._import_updates = {}
         try:
             self.import_recommend_label.pack_forget()
         except Exception:
@@ -1102,6 +1119,8 @@ class VargoApp:
         try:
             self.keep_deps_only_var.set(False)
             self.keep_deps_only_check.config(state='disabled')
+            self.delete_old_versions_var.set(False)
+            self.delete_old_versions_check.config(state='disabled')
         except Exception:
             pass
 
@@ -1307,6 +1326,14 @@ class VargoApp:
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"缺失依赖推荐分析失败: {exc}")
             self._import_missing_fills = {}
+
+        # 检测本包是不是已有场景的新版本
+        try:
+            self._import_updates = self.importer.find_update_targets(result) if self.importer else {}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"更新检测失败: {exc}")
+            self._import_updates = {}
+
         if self._import_missing_fills:
             self.status_label.config(
                 text=f"★ 本包可补齐 {len(self._import_missing_fills)} 个缺失依赖，推荐导入")
@@ -1315,6 +1342,10 @@ class VargoApp:
                      f"库内缺失依赖；导入只补依赖，不覆盖已有场景")
             self.import_recommend_label.pack(fill='x', padx=15, pady=(6, 0),
                                              before=self.drop_frame)
+        elif self._import_updates:
+            self.status_label.config(
+                text=f"🔄 检测到 {len(self._import_updates)} 个场景更新，导入后可删除旧版本")
+            self.import_recommend_label.pack_forget()
         else:
             self.status_label.config(text="")
             self.import_recommend_label.pack_forget()
@@ -1379,6 +1410,20 @@ class VargoApp:
                 children.append(rec_lbl)
                 rec_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
 
+            # 更新标记（蓝）
+            updates = self._import_updates.get(var.name)
+            if updates:
+                upd_text = f" 🔄更新（旧版 {', '.join(updates[:2])}"
+                if len(updates) > 2:
+                    upd_text += f" 等 {len(updates)} 个"
+                upd_text += "）"
+                upd_lbl = tk.Label(frame, text=upd_text, bg=self.colors['bg_secondary'],
+                                   fg=self.colors['accent_blue'],
+                                   font=('Segoe UI', 9, 'bold'))
+                upd_lbl.pack(side='left')
+                children.append(upd_lbl)
+                upd_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
+
             # EXISTS标签（红色）／已存在但缺依赖（橙色）
             if is_exists:
                 if missing_deps:
@@ -1428,7 +1473,7 @@ class VargoApp:
             self.var_selector_frame.pack_forget()
 
         self._update_preview_for_selected_var()
-        self._update_keep_deps_check()
+        self._refresh_import_option_states()
 
     def _main_var_exists(self, var) -> bool:
         """以磁盘文件为准判断主 var 是否已安装。"""
@@ -1458,12 +1503,44 @@ class VargoApp:
                     pairs.extend(candidate_pairs)
         return pairs
 
-    def _update_keep_deps_check(self):
-        """只要"本包能补齐库内缺失依赖"且当前场景尚未安装，就允许仅补齐依赖。
+    def _on_keep_option_toggle(self):
+        if self.keep_deps_only_var.get():
+            self.delete_old_versions_var.set(False)
+            self.delete_old_versions_check.config(state='disabled')
+        self._update_delete_old_check()
 
-        补齐项可能来自包内另一个主 Var 的依赖——导入时会按整包增量依赖复制，
-        所以即使当前选中的场景本身不直接依赖它，也可以导入后删除当前场景。
-        """
+    def _on_delete_old_toggle(self):
+        if self.delete_old_versions_var.get():
+            self.keep_deps_only_var.set(False)
+        self._update_keep_deps_check()
+
+    def _refresh_import_option_states(self):
+        self._update_delete_old_check()
+        self._update_keep_deps_check()
+
+    def _update_delete_old_check(self):
+        """检测到更新时默认勾选"导入后删除旧版本"。"""
+        if not hasattr(self, 'delete_old_versions_check') or not self.current_import_result:
+            return
+        main = self.current_import_result.selected_main_var
+        if not main:
+            return
+        updates = self._import_updates.get(main.name, [])
+        if self.keep_deps_only_var.get():
+            self.delete_old_versions_var.set(False)
+            self.delete_old_versions_check.config(
+                state='disabled', text="导入后删除旧版本")
+            return
+        exists = self._main_var_exists(main)
+        enabled = bool(updates) and not exists
+        self.delete_old_versions_check.config(state='normal' if enabled else 'disabled')
+        text = (f"导入后删除旧版本（{len(updates)} 个）"
+                if updates else "导入后删除旧版本")
+        self.delete_old_versions_check.config(text=text)
+        self.delete_old_versions_var.set(enabled)
+
+    def _update_keep_deps_check(self):
+        """只要"本包能补齐库内缺失依赖"且当前场景尚未安装，就允许仅补齐依赖。"""
         if not hasattr(self, 'keep_deps_only_check') or not self.current_import_result:
             return
         main = self.current_import_result.selected_main_var
@@ -1471,9 +1548,13 @@ class VargoApp:
             return
         package_fills = bool(self._import_missing_fills)
         exists = self._main_var_exists(main)
-        enabled = package_fills and not exists
+        delete_mode = bool(getattr(self, 'delete_old_versions_var', None)
+                           and self.delete_old_versions_var.get())
+        enabled = package_fills and not exists and not delete_mode
         self.keep_deps_only_check.config(state='normal' if enabled else 'disabled')
-        if exists and package_fills:
+        if delete_mode:
+            text = "仅补齐依赖（已选择删除旧版本模式）"
+        elif exists and package_fills:
             text = "仅补齐依赖（场景已存在，不能自动删除）"
         elif not package_fills:
             text = "仅补齐依赖（本包不含缺失依赖）"
@@ -1482,6 +1563,7 @@ class VargoApp:
         self.keep_deps_only_check.config(text=text)
         if not enabled:
             self.keep_deps_only_var.set(False)
+
     def _on_var_selector_changed(self, event):
         if not self.current_import_result:
             return
@@ -1493,7 +1575,7 @@ class VargoApp:
                 self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
                 self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
                 self._update_preview_for_selected_var()
-                self._update_keep_deps_check()
+                self._refresh_import_option_states()
 
     def _on_var_selector_double_click(self):
         """双击主Var列表项，显示详情"""
@@ -1507,7 +1589,7 @@ class VargoApp:
                 self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
                 self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
                 self._show_import_detail()
-                self._update_keep_deps_check()
+                self._refresh_import_option_states()
 
     def _update_preview_for_selected_var(self):
         if not self.current_import_result:
@@ -1555,6 +1637,11 @@ class VargoApp:
                     preview_lines.append("   本包不包含这些缺失依赖，导入无法补齐")
             else:
                 preview_lines.append("⚠️ 主Var已存在，将只导入新依赖")
+
+        updates = self._import_updates.get(main_var.name, [])
+        if updates:
+            preview_lines.append(
+                f"🔄 检测到更新：已有 {', '.join(updates)} → 本次 {main_var.name}")
         preview_lines.append(f"Creator: {main_var.creator}")
         preview_lines.append(f"Package: {main_var.package_name}")
         preview_lines.append("")
@@ -1592,12 +1679,15 @@ class VargoApp:
         for line in preview_lines:
             if '★' in line:
                 self.preview_text.insert('end', line + '\n', 'recommend')
+            elif '🔄' in line:
+                self.preview_text.insert('end', line + '\n', 'update')
             elif '⚠️' in line:
                 self.preview_text.insert('end', line + '\n', 'warning')
             else:
                 self.preview_text.insert('end', line + '\n')
         self.preview_text.tag_config('warning', foreground=self.colors['accent_orange'])
         self.preview_text.tag_config('recommend', foreground=self.colors['accent_green'])
+        self.preview_text.tag_config('update', foreground=self.colors['accent_blue'])
         self.preview_text.config(state='disabled')
 
         try:
@@ -1677,7 +1767,10 @@ class VargoApp:
         temp_dir = getattr(result, '_temp_dir', None)
         keep_deps_only = bool(getattr(self, 'keep_deps_only_var', None)
                               and self.keep_deps_only_var.get())
+        delete_old = bool(getattr(self, 'delete_old_versions_var', None)
+                          and self.delete_old_versions_var.get())
         main_name = result.selected_main_var.name if result.selected_main_var else ''
+        old_versions = list(self._import_updates.get(main_name, [])) if delete_old else []
 
         if keep_deps_only:
             if not messagebox.askyesno(
@@ -1687,10 +1780,25 @@ class VargoApp:
                     parent=self.root):
                 return
 
+        if delete_old and old_versions:
+            shown = '\n'.join(f"  · {name}" for name in old_versions[:8])
+            more = f"\n  ... 共 {len(old_versions)} 个" if len(old_versions) > 8 else ''
+            if not messagebox.askyesno(
+                    "删除旧版本",
+                    f"导入完成后将删除旧版本：\n{shown}{more}\n\n"
+                    f"仍被其他内容需要的依赖会保留，只被旧版本使用的依赖会一起清理。\n\n继续？",
+                    parent=self.root):
+                return
+
         logger.info(f"导入: 主var={result.selected_main_var.name}, 已存在={result.main_var_exists}, 目录={import_dir}")
 
         self.import_btn.config(state='disabled')
-        self.status_label.config(text="导入中（完成后删除场景）..." if keep_deps_only else "Importing...")
+        if keep_deps_only:
+            self.status_label.config(text="导入中（完成后删除场景）...")
+        elif delete_old and old_versions:
+            self.status_label.config(text="导入中（完成后删除旧版本）...")
+        else:
+            self.status_label.config(text="Importing...")
 
         def do_import():
             source_label = getattr(result, '_zip_path', None) or import_dir
@@ -1703,12 +1811,65 @@ class VargoApp:
                 if success and keep_deps_only:
                     self._on_import_complete(success, msg, quiet=True)
                     self._delete_just_imported_scene(main_name)
+                elif success and delete_old and old_versions:
+                    self._on_import_complete(success, msg, quiet=True)
+                    self._delete_old_versions(old_versions)
                 else:
                     self._on_import_complete(success, msg)
 
             self.root.after(0, finish)
 
         threading.Thread(target=do_import, daemon=True).start()
+
+    def _delete_old_versions(self, old_names: List[str]):
+        """导入新版本后删除同包的旧版本，依赖按安全规则保留。"""
+        if not self.remover or not old_names:
+            return
+
+        removed = []
+        blocked = []
+        failed = []
+        kept_deps = set()
+        for name in old_names:
+            try:
+                plan = self.remover.analyze_deletion(name)
+            except Exception as exc:  # noqa: BLE001
+                failed.append((name, str(exc)))
+                continue
+            if plan is None:
+                continue
+            if plan.blocked_reason:
+                blocked.append((name, plan.blocked_reason))
+                continue
+            kept_deps.update(plan.protected_deps)
+            ok, msg = self.remover.execute_deletion(name, plan)
+            if ok:
+                removed.append(name)
+            else:
+                failed.append((name, msg))
+            self.remover.invalidate()
+
+        self._refresh_var_list()
+
+        lines = [f"已删除旧版本 {len(removed)} 个。"]
+        if removed:
+            lines.append('  · ' + '\n  · '.join(removed[:10]))
+            if len(removed) > 10:
+                lines.append(f"  ... 共 {len(removed)} 个")
+        if kept_deps:
+            lines.append(f"\n仍被其他内容需要的 {len(kept_deps)} 个依赖已保留。")
+        if blocked:
+            lines.append(f"\n{len(blocked)} 个旧版本因仍被引用而保留：")
+            lines.append('  · ' + '\n  · '.join(name for name, _ in blocked[:5]))
+        if failed:
+            lines.append(f"\n{len(failed)} 个旧版本删除失败（可能被占用）。")
+
+        if removed:
+            messagebox.showinfo("更新完成", '\n'.join(lines), parent=self.root)
+        elif blocked:
+            messagebox.showwarning("旧版本未删除", '\n'.join(lines), parent=self.root)
+        else:
+            messagebox.showerror("删除旧版本失败", '\n'.join(lines), parent=self.root)
 
     def _delete_just_imported_scene(self, var_name: str):
         """导入后删除场景，只保留被其他已安装 var 需要的依赖。"""

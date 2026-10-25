@@ -402,6 +402,26 @@ class Importer:
     # 缺失依赖推荐
     # ============================================================
 
+    def find_update_targets(self, result: 'ImportResult') -> Dict[str, List[str]]:
+        """检测本次导入是不是已有包的新版本。
+
+        返回: {新版本主 var 名: [本地旧版本名, ...]}（只包含版本号更低的同包 var）
+        """
+        index = LibraryIndex.build(self.database, self.addon_packages_dir)
+        installed_by_base: Dict[str, List[str]] = defaultdict(list)
+        for name in index.installed_names:
+            installed_by_base[versioning.base_name(name).lower()].append(name)
+
+        updates: Dict[str, List[str]] = {}
+        for main in result.main_vars:
+            base = versioning.base_name(main.name).lower()
+            new_version = versioning.version_of(main.name)
+            older = [name for name in installed_by_base.get(base, [])
+                     if versioning.version_of(name) < new_version]
+            if older:
+                updates[main.name] = sorted(older, key=versioning.version_of)
+        return updates
+
     @staticmethod
     def _match_result_dep(dep_name: str, candidates: Dict[str, VarInfo]) -> Optional[VarInfo]:
         """在导入包的 var 集合里按依赖声明找最合适的版本。"""
