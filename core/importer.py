@@ -31,6 +31,7 @@ class ImportResult:
         self.source_type: str = ""                     # 'folder' | 'var' | 'zip' | 'library'
         self.var_types: Dict[str, VarType] = {}        # 每个var的类型
         self.has_images: Dict[str, bool] = {}          # 每个var是否有图
+        self.main_dep_names: Dict[str, List[str]] = {}  # 主var名 -> 它的依赖闭包（name 列表）
         self._var_index: Dict[str, str] = {}           # 内部使用的var索引
         self._temp_dir: Optional[str] = None
         self._zip_path: Optional[str] = None
@@ -119,6 +120,7 @@ class Importer:
                 # 递归解析依赖
                 try:
                     _, deps, edges = VarParser.parse_var_recursive(path, var_index)
+                    result.main_dep_names[mv.name] = [dep.name for dep in deps]
                     for dep in deps:
                         dl = dep.name.lower()
                         if dl not in all_deps_combined:
@@ -206,6 +208,7 @@ class Importer:
             result.selected_main_var = main_var
             result.selected_main_var_path = var_path
             result.main_var_paths = [var_path]
+            result.main_dep_names[main_var.name] = [dep.name for dep in all_deps]
             result.all_dependencies = all_deps
             result.transitive_deps = all_deps
 
@@ -234,7 +237,8 @@ class Importer:
     # 导入执行
     # ============================================================
 
-    def execute_import(self, import_dir: str, result: ImportResult, source_label: str = None) -> Tuple[bool, str]:
+    def execute_import(self, import_dir: str, result: ImportResult, source_label: str = None,
+                       extra_dep_names: Optional[List[str]] = None) -> Tuple[bool, str]:
         if not result.success:
             return False, result.error_message or "导入分析失败"
 
@@ -271,8 +275,37 @@ class Importer:
                 for dep_name in main_var.dependencies:
                     self.database.add_dependency(main_var.name, dep_name)
 
-            # 确定要导入的依赖
-            deps_to_import = result.incremental_deps if not main_var_exists else result.all_dependencies
+            # 确定要导入的依赖：只导入所选主 var 的依赖闭包 + 显式补齐项
+            # （多主 var 的包里，其他主 var 的依赖不应一股脑全拷进来）
+            dep_by_name = {d.name.lower(): d for d in result.all_dependencies}
+            candidate_vars: Dict[str, VarInfo] = {v.name.lower(): v for v in result.main_vars}
+            candidate_vars.update(dep_by_name)
+            wanted: Dict[str, VarInfo] = {}
+
+            def add_dependency_tree(var: VarInfo):
+                key = var.name.lower()
+                if key in wanted or var.name == result.selected_main_var.name:
+                    return
+                wanted[key] = var
+                for sub_name in var.dependencies:
+                    sub_var = self._match_result_dep(sub_name, candidate_vars)
+                    if sub_var is not None:
+                        add_dependency_tree(sub_var)
+
+            selected_names = result.main_dep_names.get(result.selected_main_var.name)
+            if selected_names is None:
+                selected_names = [d.name for d in result.all_dependencies]
+            for name in selected_names:
+                var = candidate_vars.get(str(name).lower())
+                if var is not None:
+                    add_dependency_tree(var)
+            # 显式补齐项（可能来自包里另一个主 var）
+            for name in (extra_dep_names or []):
+                var = candidate_vars.get(str(name).lower())
+                if var is not None:
+                    add_dependency_tree(var)
+
+            deps_to_import = list(wanted.values())
 
             # 使用预建索引查找依赖文件
             var_index = getattr(result, '_var_index', {})
@@ -368,6 +401,18 @@ class Importer:
     # ============================================================
     # 缺失依赖推荐
     # ============================================================
+
+    @staticmethod
+    def _match_result_dep(dep_name: str, candidates: Dict[str, VarInfo]) -> Optional[VarInfo]:
+        """在导入包的 var 集合里按依赖声明找最合适的版本。"""
+        exact = candidates.get(dep_name.lower())
+        if exact:
+            return exact
+        matches = [v for v in candidates.values()
+                   if versioning.dep_satisfied_by(dep_name, v.name)]
+        if not matches:
+            return None
+        return max(matches, key=lambda v: versioning.version_of(v.name))
 
     def find_missing_fills(self, result: 'ImportResult') -> Dict[str, List[Tuple[str, str]]]:
         """找出本次导入包中能补齐库内"缺失依赖"的 var。

@@ -1459,20 +1459,24 @@ class VargoApp:
         return pairs
 
     def _update_keep_deps_check(self):
-        """只有"当前场景会补齐缺失依赖且尚未安装"时才允许"仅补齐依赖"。"""
+        """只要"本包能补齐库内缺失依赖"且当前场景尚未安装，就允许仅补齐依赖。
+
+        补齐项可能来自包内另一个主 Var 的依赖——导入时会按整包增量依赖复制，
+        所以即使当前选中的场景本身不直接依赖它，也可以导入后删除当前场景。
+        """
         if not hasattr(self, 'keep_deps_only_check') or not self.current_import_result:
             return
         main = self.current_import_result.selected_main_var
         if not main:
             return
-        fills = self._main_recommendation(main)
+        package_fills = bool(self._import_missing_fills)
         exists = self._main_var_exists(main)
-        enabled = bool(fills) and not exists
+        enabled = package_fills and not exists
         self.keep_deps_only_check.config(state='normal' if enabled else 'disabled')
-        if exists and fills:
+        if exists and package_fills:
             text = "仅补齐依赖（场景已存在，不能自动删除）"
-        elif not fills:
-            text = "仅补齐依赖（该场景不补齐缺失依赖）"
+        elif not package_fills:
+            text = "仅补齐依赖（本包不含缺失依赖）"
         else:
             text = "仅补齐依赖（导入后删除该场景）"
         self.keep_deps_only_check.config(text=text)
@@ -1690,7 +1694,10 @@ class VargoApp:
 
         def do_import():
             source_label = getattr(result, '_zip_path', None) or import_dir
-            success, msg = self.importer.execute_import(import_dir, result, source_label=source_label)
+            extra_names = list(getattr(self, '_import_missing_fills', {}).keys())
+            success, msg = self.importer.execute_import(
+                import_dir, result, source_label=source_label,
+                extra_dep_names=extra_names)
 
             def finish():
                 if success and keep_deps_only:
