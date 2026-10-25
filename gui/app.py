@@ -508,6 +508,19 @@ class VargoApp:
         self._make_action_btn(btn_frame, "✕ 取消", self._cancel_import,
                               self.colors['text_muted']).pack(side='left', padx=3)
 
+        self.keep_deps_only_var = tk.BooleanVar(value=False)
+        self.keep_deps_only_check = tk.Checkbutton(
+            btn_frame, text="仅补齐依赖（导入后删除该场景）",
+            variable=self.keep_deps_only_var,
+            bg=self.colors['bg_card'], fg=self.colors['accent_green'],
+            selectcolor=self.colors['bg_secondary'],
+            activebackground=self.colors['bg_card'],
+            activeforeground=self.colors['accent_green'],
+            font=('Segoe UI', 9), bd=0, highlightthickness=0,
+            cursor='hand1')
+        self.keep_deps_only_check.pack(side='left', padx=(10, 3))
+        self.keep_deps_only_check.config(state='disabled')
+
         detail_card = self._make_card(right_container)
         detail_card.grid(row=1, column=0, sticky='nsew')
 
@@ -552,6 +565,7 @@ class VargoApp:
             self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
             self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
             self._update_preview_for_selected_var()
+            self._update_keep_deps_check()
 
     def _on_label_double_clicked(self, idx):
         """标签双击事件"""
@@ -1085,6 +1099,11 @@ class VargoApp:
             self.import_recommend_label.pack_forget()
         except Exception:
             pass
+        try:
+            self.keep_deps_only_var.set(False)
+            self.keep_deps_only_check.config(state='disabled')
+        except Exception:
+            pass
 
     def _import_zip(self, zip_path: str):
         """导入ZIP压缩包"""
@@ -1293,7 +1312,7 @@ class VargoApp:
                 text=f"★ 本包可补齐 {len(self._import_missing_fills)} 个缺失依赖，推荐导入")
             self.import_recommend_label.config(
                 text=f"★ 推荐导入：本包包含 {len(self._import_missing_fills)} 个"
-                     f"库内缺失依赖，导入后可修复相关场景")
+                     f"库内缺失依赖；可勾选下方『仅补齐依赖』只保留依赖")
             self.import_recommend_label.pack(fill='x', padx=15, pady=(6, 0),
                                              before=self.drop_frame)
         else:
@@ -1397,12 +1416,19 @@ class VargoApp:
             self.var_selector_frame.pack_forget()
 
         self._update_preview_for_selected_var()
+        self._update_keep_deps_check()
 
     def _main_recommendation(self, var):
-        """某个主 var 导入后会连带补齐的缺失依赖（主 var 自身或其直接依赖）。"""
+        """某个主 var 导入后会连带补齐的缺失依赖。"""
         fills = self._import_missing_fills
         if not fills:
             return []
+        # 单主 var 时，包内所有补齐项都属于它（含传递依赖）
+        if len(self.current_import_result.main_vars) == 1:
+            pairs = []
+            for candidate_pairs in fills.values():
+                pairs.extend(candidate_pairs)
+            return pairs
         pairs = list(fills.get(var.name, []))
         if var.dependencies:
             for candidate, candidate_pairs in fills.items():
@@ -1413,6 +1439,29 @@ class VargoApp:
                     pairs.extend(candidate_pairs)
         return pairs
 
+    def _update_keep_deps_check(self):
+        """只有"当前场景会补齐缺失依赖且尚未安装"时才允许"仅补齐依赖"。"""
+        if not hasattr(self, 'keep_deps_only_check') or not self.current_import_result:
+            return
+        main = self.current_import_result.selected_main_var
+        if not main:
+            return
+        fills = self._main_recommendation(main)
+        exists = False
+        if self.db:
+            record = self.db.get_var(main.name)
+            exists = bool(record and record.file_path and os.path.exists(record.file_path))
+        enabled = bool(fills) and not exists
+        self.keep_deps_only_check.config(state='normal' if enabled else 'disabled')
+        if exists and fills:
+            text = "仅补齐依赖（场景已存在，不能自动删除）"
+        elif not fills:
+            text = "仅补齐依赖（该场景不补齐缺失依赖）"
+        else:
+            text = "仅补齐依赖（导入后删除该场景）"
+        self.keep_deps_only_check.config(text=text)
+        if not enabled:
+            self.keep_deps_only_var.set(False)
     def _on_var_selector_changed(self, event):
         if not self.current_import_result:
             return
@@ -1424,6 +1473,7 @@ class VargoApp:
                 self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
                 self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
                 self._update_preview_for_selected_var()
+                self._update_keep_deps_check()
 
     def _on_var_selector_double_click(self):
         """双击主Var列表项，显示详情"""
@@ -1437,6 +1487,7 @@ class VargoApp:
                 self.current_import_result.selected_main_var = self.current_import_result.main_vars[idx]
                 self.current_import_result.selected_main_var_path = self.current_import_result.main_var_paths[idx]
                 self._show_import_detail()
+                self._update_keep_deps_check()
 
     def _update_preview_for_selected_var(self):
         if not self.current_import_result:
@@ -1579,20 +1630,78 @@ class VargoApp:
         result = self.current_import_result
         import_dir = self.current_import_dir
         temp_dir = getattr(result, '_temp_dir', None)
+        keep_deps_only = bool(getattr(self, 'keep_deps_only_var', None)
+                              and self.keep_deps_only_var.get())
+        main_name = result.selected_main_var.name if result.selected_main_var else ''
+
+        if keep_deps_only:
+            if not messagebox.askyesno(
+                    "仅补齐依赖",
+                    f"导入完成后将自动删除场景：\n{main_name}\n\n"
+                    f"仍被其他场景需要的依赖会保留，只被该场景使用的依赖会一起清理。\n\n继续？",
+                    parent=self.root):
+                return
 
         logger.info(f"导入: 主var={result.selected_main_var.name}, 已存在={result.main_var_exists}, 目录={import_dir}")
 
         self.import_btn.config(state='disabled')
-        self.status_label.config(text="Importing...")
+        self.status_label.config(text="导入中（完成后删除场景）..." if keep_deps_only else "Importing...")
 
         def do_import():
             source_label = getattr(result, '_zip_path', None) or import_dir
             success, msg = self.importer.execute_import(import_dir, result, source_label=source_label)
-            self.root.after(0, lambda: self._on_import_complete(success, msg))
+
+            def finish():
+                if success and keep_deps_only:
+                    self._on_import_complete(success, msg, quiet=True)
+                    self._delete_just_imported_scene(main_name)
+                else:
+                    self._on_import_complete(success, msg)
+
+            self.root.after(0, finish)
 
         threading.Thread(target=do_import, daemon=True).start()
 
-    def _on_import_complete(self, success: bool, msg: str):
+    def _delete_just_imported_scene(self, var_name: str):
+        """导入后删除场景，只保留被其他已安装 var 需要的依赖。"""
+        if not self.remover or not var_name:
+            return
+        try:
+            plan = self.remover.analyze_deletion(var_name)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("删除场景失败", str(exc), parent=self.root)
+            return
+        if plan is None:
+            messagebox.showwarning("仅补齐依赖", f"场景 {var_name} 不在库中，未执行删除。",
+                                   parent=self.root)
+            return
+        if plan.blocked_reason:
+            messagebox.showwarning(
+                "依赖已补齐，场景保留",
+                f"{plan.blocked_reason}\n\n场景仍保留在库中，可稍后手动删除。",
+                parent=self.root)
+            return
+
+        kept = list(plan.protected_deps)
+        ok, msg = self.remover.execute_deletion(var_name, plan)
+        self.remover.invalidate()
+        self._refresh_var_list()
+        if not ok:
+            messagebox.showerror("场景删除失败", msg, parent=self.root)
+            return
+
+        kept_text = ''
+        if kept:
+            shown = '\n'.join(f'  · {name}' for name in kept[:10])
+            more = f'\n  ... 共 {len(kept)} 个' if len(kept) > 10 else ''
+            kept_text = f'\n\n仍被其他包需要的 {len(kept)} 个依赖已保留：\n{shown}{more}'
+        messagebox.showinfo(
+            "仅补齐依赖完成",
+            f"场景 {var_name} 已删除。{kept_text}\n\n"
+            f"只被该场景使用的依赖也已一并清理。",
+            parent=self.root)
+
+    def _on_import_complete(self, success: bool, msg: str, quiet: bool = False):
         self.status_label.config(text="")
         if self.remover:
             self.remover.invalidate()
@@ -1602,10 +1711,11 @@ class VargoApp:
         self.drop_label.configure(fg=self.colors['text_secondary'])
 
         if success:
-            if "已存在" in msg or "存在" in msg:
-                messagebox.showwarning("提示", msg, parent=self.root)
-            else:
-                messagebox.showinfo("成功", msg, parent=self.root)
+            if not quiet:
+                if "已存在" in msg or "存在" in msg:
+                    messagebox.showwarning("提示", msg, parent=self.root)
+                else:
+                    messagebox.showinfo("成功", msg, parent=self.root)
             # 刷新列表但保留导入预览，方便继续导入其他项目
             self._refresh_var_list()
             # 重新分析当前目录，更新已导入状态

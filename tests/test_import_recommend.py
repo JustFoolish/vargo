@@ -12,6 +12,7 @@ if REPO_ROOT not in sys.path:
 
 from core.database import Database  # noqa: E402
 from core.importer import Importer  # noqa: E402
+from core.remover import Remover  # noqa: E402
 from core.scanner import Scanner  # noqa: E402
 
 
@@ -101,3 +102,32 @@ def test_package_without_the_missing_dependency_is_not_recommended(tmp_path):
     importer = Importer(db, addon, '')
     result = importer.analyze_import(str(incoming))
     assert importer.find_missing_fills(result) == {}
+
+
+def test_import_scene_then_delete_keeps_filled_dependency(tmp_path):
+    """导入能补齐依赖的场景后删掉场景，应保留被其他场景需要的依赖。"""
+    db, addon = build_library(tmp_path, [
+        ('Installed.Scene.1', ('Missing.Pack.1',), True),
+    ])
+    incoming = tmp_path / 'incoming'
+    make_var(str(incoming), 'Missing.Pack.1')
+    make_var(str(incoming), 'New.Scene.1', ('Missing.Pack.1',), True)
+
+    importer = Importer(db, addon, '')
+    result = importer.analyze_import(str(incoming))
+    ok, _ = importer.execute_import(str(incoming), result)
+    assert ok
+    assert os.path.exists(os.path.join(addon, 'Missing.Pack.1.var'))
+    assert os.path.exists(os.path.join(addon, 'New.Scene.1.var'))
+
+    remover = Remover(db, addon)
+    plan = remover.analyze_deletion('New.Scene.1')
+    assert 'Missing.Pack.1' in plan.protected_deps, '被其他场景需要的依赖必须受保护'
+
+    ok, _ = remover.execute_deletion('New.Scene.1', plan)
+    assert ok
+    assert not os.path.exists(os.path.join(addon, 'New.Scene.1.var'))
+    assert os.path.exists(os.path.join(addon, 'Missing.Pack.1.var'))
+    assert db.get_var('New.Scene.1') is None
+    assert remover.dependency_summary('Installed.Scene.1') == (1, 0)
+
