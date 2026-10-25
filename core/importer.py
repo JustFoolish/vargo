@@ -270,6 +270,11 @@ class Importer:
                     installed_at=datetime.now(),
                     var_type=main_var.var_type,
                     has_image=main_var.has_image,
+                    scene_kind=getattr(main_var, 'scene_kind', ''),
+                    scene_persons=getattr(main_var, 'scene_persons', 0),
+                    scene_assets=getattr(main_var, 'scene_assets', 0),
+                    scene_atoms=getattr(main_var, 'scene_atoms', 0),
+                    scene_bytes=getattr(main_var, 'scene_bytes', 0),
                 ))
 
                 for dep_name in main_var.dependencies:
@@ -345,6 +350,11 @@ class Importer:
                     installed_at=datetime.now(),
                     var_type=dep.var_type,
                     has_image=dep.has_image,
+                    scene_kind=getattr(dep, 'scene_kind', ''),
+                    scene_persons=getattr(dep, 'scene_persons', 0),
+                    scene_assets=getattr(dep, 'scene_assets', 0),
+                    scene_atoms=getattr(dep, 'scene_atoms', 0),
+                    scene_bytes=getattr(dep, 'scene_bytes', 0),
                 ))
 
             # 写入依赖边

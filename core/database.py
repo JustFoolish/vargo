@@ -94,6 +94,11 @@ class Database:
             # 兼容迁移：添加新列
             self._migrate_add_column(conn, 'vars', 'var_type', "TEXT DEFAULT 'unknown'")
             self._migrate_add_column(conn, 'vars', 'has_image', "INTEGER DEFAULT 1")
+            self._migrate_add_column(conn, 'vars', 'scene_kind', "TEXT DEFAULT ''")
+            self._migrate_add_column(conn, 'vars', 'scene_persons', "INTEGER DEFAULT 0")
+            self._migrate_add_column(conn, 'vars', 'scene_assets', "INTEGER DEFAULT 0")
+            self._migrate_add_column(conn, 'vars', 'scene_atoms', "INTEGER DEFAULT 0")
+            self._migrate_add_column(conn, 'vars', 'scene_bytes', "INTEGER DEFAULT 0")
             self._migrate_add_column(conn, 'import_batches', 'creator', "TEXT NOT NULL DEFAULT ''")
             self._migrate_add_column(conn, 'batch_vars', 'creator', "TEXT NOT NULL DEFAULT ''")
 
@@ -123,8 +128,9 @@ class Database:
             cursor = conn.execute("""
                 INSERT OR REPLACE INTO vars
                     (name, creator, package_name, file_path, dependencies,
-                     installed_at, file_size, modified_at, var_type, has_image)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     installed_at, file_size, modified_at, var_type, has_image,
+                     scene_kind, scene_persons, scene_assets, scene_atoms, scene_bytes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 var_info.name,
                 var_info.creator,
@@ -136,8 +142,26 @@ class Database:
                 modified_at,
                 var_type_str,
                 has_image_int,
+                var_info.scene_kind or '',
+                var_info.scene_persons or 0,
+                var_info.scene_assets or 0,
+                var_info.scene_atoms or 0,
+                var_info.scene_bytes or 0,
             ))
             return cursor.lastrowid
+
+    def update_scene_info(self, name: str, kind: str, persons: int, assets: int,
+                          atoms: int, scene_bytes: int):
+        with self._get_connection() as conn:
+            conn.execute("""
+                UPDATE vars SET scene_kind = ?, scene_persons = ?, scene_assets = ?,
+                               scene_atoms = ?, scene_bytes = ?
+                WHERE name = ?
+            """, (kind or '', persons or 0, assets or 0, atoms or 0, scene_bytes or 0, name))
+
+    def update_var_type(self, name: str, var_type: str):
+        with self._get_connection() as conn:
+            conn.execute("UPDATE vars SET var_type = ? WHERE name = ?", (var_type, name))
 
     def remove_var(self, var_name: str) -> bool:
         with self._get_connection() as conn:
@@ -261,6 +285,11 @@ class Database:
             modified_at=modified_at,
             var_type=var_type,
             has_image=has_image,
+            scene_kind=row['scene_kind'] if 'scene_kind' in row.keys() else '',
+            scene_persons=row['scene_persons'] if 'scene_persons' in row.keys() else 0,
+            scene_assets=row['scene_assets'] if 'scene_assets' in row.keys() else 0,
+            scene_atoms=row['scene_atoms'] if 'scene_atoms' in row.keys() else 0,
+            scene_bytes=row['scene_bytes'] if 'scene_bytes' in row.keys() else 0,
         )
 
     # ============================================================

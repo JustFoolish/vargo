@@ -49,6 +49,11 @@ class VarInfo:
     project_name: str = ""
     var_type: VarType = VarType.UNKNOWN
     has_image: bool = False
+    scene_kind: str = ""          # playable / environment / look / utility / invalid
+    scene_persons: int = 0
+    scene_assets: int = 0
+    scene_atoms: int = 0
+    scene_bytes: int = 0
     _source_path: Optional[str] = None
 
 

@@ -321,6 +321,19 @@ class VargoApp:
         if all_btn:
             all_btn.configure(bg=self.colors['accent_blue'], fg='#ffffff')
 
+        scene_filter_frame = tk.Frame(type_filter_card, bg=self.colors['bg_card'])
+        scene_filter_frame.pack(fill='x', padx=8, pady=(0, 6))
+        self.playable_only_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            scene_filter_frame, text="仅显示可游玩场景（隐藏 环境/素材/工具）",
+            variable=self.playable_only_var, command=self._refresh_var_list,
+            bg=self.colors['bg_card'], fg=self.colors['text_secondary'],
+            selectcolor=self.colors['bg_secondary'],
+            activebackground=self.colors['bg_card'],
+            activeforeground=self.colors['text_primary'],
+            font=('Segoe UI', 8), bd=0, highlightthickness=0,
+            cursor='hand1').pack(side='left')
+
         list_card = self._make_card(left_container)
         list_card.grid(row=2, column=0, sticky='nsew')
 
@@ -1396,6 +1409,17 @@ class VargoApp:
             children.append(creator_lbl)
             creator_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
 
+            scene_kind = getattr(var, 'scene_kind', '')
+            if scene_kind and scene_kind != 'playable':
+                kind_text = VarCanvas.SCENE_KIND_LABELS.get(scene_kind, scene_kind)
+                kind_lbl = tk.Label(frame, text=f" [{kind_text}]", bg=self.colors['bg_secondary'],
+                                    fg=VarCanvas.SCENE_KIND_COLORS.get(
+                                        scene_kind, self.colors['text_muted']),
+                                    font=('Segoe UI', 9, 'bold'))
+                kind_lbl.pack(side='left')
+                children.append(kind_lbl)
+                kind_lbl.bind('<Double-Button-1>', lambda e, i=idx: self._on_label_double_clicked(i))
+
             fill = self._main_recommendation(var)
             if fill and not is_exists:
                 dependers = sorted({d for d, _ in fill})
@@ -1625,6 +1649,9 @@ class VargoApp:
             preview_lines.append(f"Source: {result.source_name}")
         main_vt = result.var_types.get(main_var.name)
         type_label_str = f"[{main_vt.value}]" if main_vt else ""
+        main_kind = getattr(main_var, 'scene_kind', '')
+        if main_kind and main_kind != 'playable':
+            type_label_str += f"[{VarCanvas.SCENE_KIND_LABELS.get(main_kind, main_kind)}]"
         preview_lines.append(f"Main Var: {type_label_str} {main_var.name}")
         if main_exists:
             if main_missing:
@@ -2003,6 +2030,10 @@ class VargoApp:
 
         self.var_canvas.clear()
         vars = self.db.get_all_vars()
+        if getattr(self, 'playable_only_var', None) and self.playable_only_var.get():
+            vars = [v for v in vars
+                    if v.var_type.value != 'scene' or not v.scene_kind
+                    or v.scene_kind == 'playable']
         vars = self._sort_vars(vars)
 
         missing_total = 0
@@ -2030,13 +2061,18 @@ class VargoApp:
                 has_image=var.has_image,
                 missing_deps=missing,
                 dep_count=dep_count,
+                scene_kind=getattr(var, 'scene_kind', ''),
             )
 
         self.var_canvas.render()
 
         main_count = sum(1 for v in vars if v.var_type and v.var_type.value == 'scene')
+        playable_count = sum(1 for v in vars
+                             if v.var_type and v.var_type.value == 'scene'
+                             and getattr(v, 'scene_kind', '') == 'playable')
         acc_count = len(vars) - main_count
-        self.list_stats_label.config(text=f"场景 {main_count} · 配件 {acc_count}")
+        self.list_stats_label.config(
+            text=f"场景 {main_count}（可游玩 {playable_count}） · 配件 {acc_count}")
         self.library_stats_label.config(
             text=f"共 {len(vars)} 个 Var · 场景 {main_count} · 有缺失依赖 {missing_total} 个")
         self.status_label.config(text=f"共 {len(vars)} 个 Var")

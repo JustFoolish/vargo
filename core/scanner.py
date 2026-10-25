@@ -74,6 +74,9 @@ class Scanner:
         renamed = self._normalize_var_names()
         if renamed:
             logger.info('规范化包名: %d 个 var 改为按文件名命名（VaM 规则）', len(renamed))
+        backfilled = self._backfill_scene_info()
+        if backfilled:
+            logger.info('补充场景分类: %d 个场景', backfilled)
 
         existing_names = {name.lower() for name in self.database.get_all_var_names()}
         for filename in os.listdir(self.addon_packages_dir):
@@ -146,6 +149,28 @@ class Scanner:
                 except OSError:
                     pass
         return renamed
+
+    def _backfill_scene_info(self) -> int:
+        """给旧数据库里的场景补充可游玩度分类（只处理还没有分类的）。"""
+        count = 0
+        for var in self.database.get_all_vars():
+            if var.var_type.value != 'scene' or var.scene_kind:
+                continue
+            if not (var.file_path and os.path.exists(var.file_path)):
+                continue
+            try:
+                info = VarParser.parse_var(var.file_path)
+            except Exception:
+                continue
+            if info.var_type != var.var_type:
+                self.database.update_var_type(var.name, info.var_type.value)
+            if info.var_type.value != 'scene':
+                continue
+            self.database.update_scene_info(
+                var.name, info.scene_kind, info.scene_persons, info.scene_assets,
+                info.scene_atoms, info.scene_bytes)
+            count += 1
+        return count
 
     def _cleanup_orphan_thumbnails(self) -> int:
         """删除没有对应 var 的缩略图（幽灵记录 / 已删除 var 留下的）。"""

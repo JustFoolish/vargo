@@ -38,6 +38,8 @@ class VarParser:
                 dependencies = VarParser._extract_dependencies(meta)
                 var_type = VarParser.classify_var_content(namelist)
                 has_image = VarParser._has_image(namelist)
+                scene_info = (VarParser._analyze_scene(namelist, zf)
+                              if var_type == VarType.SCENE else {})
 
                 return VarInfo(
                     name=name,
@@ -47,6 +49,7 @@ class VarParser:
                     dependencies=dependencies,
                     var_type=var_type,
                     has_image=has_image,
+                    **scene_info,
                 )
         except zipfile.BadZipFile:
             raise VarParseError(f"Invalid zip file: {file_path}")
@@ -89,9 +92,52 @@ class VarParser:
     @staticmethod
     def _has_scene(namelist: List[str]) -> bool:
         for f in namelist:
-            if 'saves/scene/' in f.lower():
+            fl = f.lower()
+            if fl.startswith('saves/scene/') and fl.endswith('.json'):
                 return True
         return False
+
+    @staticmethod
+    def _analyze_scene(namelist: List[str], zf) -> dict:
+        """分析场景内容和复杂度，区分可游玩场景与环境/素材/工具场景。
+
+        只看场景 JSON 里的 atom 组成：
+        - Person >= 2，或 1 个 Person + 明显道具/音频/UI → 可游玩
+        - 没有 Person，但有 CustomUnityAsset → 环境场景（可加载，但不是剧情入口）
+        - 只有 1 个 Person、几乎没有道具 → 角色/服装展示（常作为依赖）
+        - 没有 Person 也没有道具 → 工具/插件面板
+        """
+        scene_files = [n for n in namelist
+                       if n.lower().startswith('saves/scene/') and n.lower().endswith('.json')]
+        if not scene_files:
+            return {'scene_kind': 'invalid', 'scene_persons': 0, 'scene_assets': 0,
+                    'scene_atoms': 0, 'scene_bytes': 0}
+
+        try:
+            data = zf.read(scene_files[0])
+        except Exception:
+            return {'scene_kind': 'invalid', 'scene_persons': 0, 'scene_assets': 0,
+                    'scene_atoms': 0, 'scene_bytes': 0}
+
+        text = data.decode('utf-8', 'ignore')
+        types = re.findall(r'"type"\s*:\s*"([^"]+)"', text)
+        persons = types.count('Person')
+        assets = types.count('CustomUnityAsset')
+        audio = types.count('AudioSource')
+        ui = sum(types.count(t) for t in
+                 ('UIButton', 'UISlider', 'UIToggle', 'UIText', 'UIInputField'))
+
+        if persons == 0:
+            kind = 'environment' if assets > 0 else 'utility'
+        elif persons >= 2:
+            kind = 'playable'
+        elif assets >= 3 or audio >= 1 or ui >= 8 or (assets >= 1 and ui >= 3):
+            kind = 'playable'
+        else:
+            kind = 'look'
+
+        return {'scene_kind': kind, 'scene_persons': persons, 'scene_assets': assets,
+                'scene_atoms': len(types), 'scene_bytes': len(data)}
 
     @staticmethod
     def _has_plugin(namelist: List[str]) -> bool:
@@ -175,7 +221,8 @@ class VarParser:
                 return False
             with zipfile.ZipFile(var_path, 'r') as zf:
                 for name in zf.namelist():
-                    if 'saves/scene/' in name.lower():
+                    nl = name.lower()
+                    if nl.startswith('saves/scene/') and nl.endswith('.json'):
                         return True
         except Exception:
             pass

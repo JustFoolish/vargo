@@ -97,11 +97,19 @@ class VarCanvas(Frame):
         'morph': '#9b59b6', 'plugin': '#2ecc71', 'texture': '#e74c3c',
         'asset': '#1abc9c', 'pose': '#3498db',
     }
+    SCENE_KIND_LABELS = {
+        'playable': '场景', 'environment': '环境', 'look': '素材',
+        'utility': '工具', 'invalid': '异常',
+    }
+    SCENE_KIND_COLORS = {
+        'environment': '#1abc9c', 'look': '#f39c12',
+        'utility': '#7f8c8d', 'invalid': '#e74c3c',
+    }
 
     def add_item(self, var_name: str, creator: str, package_name: str = "",
                  thumb_path: Optional[str] = None, data: Any = None, info_text: str = "",
                  var_type: str = "", has_image: bool = True,
-                 missing_deps: int = 0, dep_count: int = 0):
+                 missing_deps: int = 0, dep_count: int = 0, scene_kind: str = ""):
         item = {
             'name': var_name,
             'creator': creator,
@@ -113,6 +121,7 @@ class VarCanvas(Frame):
             'has_image': has_image,
             'missing_deps': missing_deps,
             'dep_count': dep_count,
+            'scene_kind': scene_kind,
         }
         self.items.append(item)
         if self._match_item(item):
@@ -211,8 +220,12 @@ class VarCanvas(Frame):
         name_y = y + 18
 
         var_type = item.get('var_type', '')
+        scene_kind = item.get('scene_kind', '')
         type_label = self.TYPE_LABELS.get(var_type, '其他')
         type_color = self.TYPE_COLORS.get(var_type, self.colors['text_muted'])
+        if var_type == 'scene' and scene_kind in self.SCENE_KIND_LABELS:
+            type_label = self.SCENE_KIND_LABELS[scene_kind]
+            type_color = self.SCENE_KIND_COLORS.get(scene_kind, type_color)
 
         chip_w = 46
         self.canvas.create_rounded_rect(text_x, name_y - 9, text_x + chip_w, name_y + 9,
