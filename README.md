@@ -19,21 +19,29 @@ vargo/
 ├── models.py               # 数据模型: VarInfo, ImportRecord, DeletionPlan, VarType 等
 ├── config.example.json     # 配置文件模板
 ├── requirements.txt        # 依赖
+├── build.py                # PyInstaller 打包脚本
 ├── core/
-│   ├── database.py         # SQLite 操作 (5 张表 + 迁移)
-│   ├── importer.py         # 导入: 分析 + 执行
-│   ├── remover.py          # 删除分析 (递归 + 级联保护)
-│   ├── scanner.py          # 文件扫描 + 依赖边构建
-│   ├── var_parser.py       # .var 文件解析 + 内容分类
-│   └── zip_extractor.py    # ZIP 解压 (支持密码)
+│   ├── database.py         # SQLite 操作 + 迁移
+│   ├── var_parser.py       # .var 解析、类型/场景分类、依赖匹配
+│   ├── scanner.py          # 扫描、启动对账、旧数据迁移/回填
+│   ├── importer.py         # 导入分析、依赖补齐、更新检测
+│   ├── remover.py          # 删除分析（递归 + 级联保护）
+│   ├── library.py          # 已安装库索引（版本感知的依赖解析）
+│   ├── content_scanner.py  # 场景/预设 JSON 里的 UID 内容级引用扫描
+│   ├── redundancy.py       # 旧版本/孤儿包/重复文件分析
+│   ├── versioning.py       # 包名/版本/依赖满足规则
+│   └── zip_extractor.py    # ZIP 解压（密码、AES、进度）
 ├── gui/
-│   ├── app.py              # 主窗口: 列表、搜索、类型筛选、导入、删除
-│   ├── canvas_list.py      # 可滚动 var 列表 (缩略图 + 类型标签)
-│   ├── detail_panel.py     # 详情面板 (预览图、依赖、批次信息)
-│   ├── config_dialog.py    # 设置对话框
-│   ├── delete_dialog.py    # 删除确认 (单 var + 批次级)
+│   ├── app.py              # 主窗口
+│   ├── canvas_list.py      # 虚拟化 var 列表
+│   ├── detail_panel.py     # 详情面板
+│   ├── config_dialog.py    # 设置
+│   ├── delete_dialog.py    # 删除确认
+│   ├── redundancy_dialog.py # 清理旧版本
 │   ├── library_dialog.py   # 资料库跨目录导入
-│   └── password_dialog.py  # 加密 ZIP 的密码输入框
+│   ├── password_dialog.py  # ZIP 密码输入
+│   └── scroll_frame.py     # 可滚动容器
+├── tests/                  # pytest 用例 + 手动冒烟/诊断脚本
 └── docs/
     └── vam_error_log_guide.md  # VaM 游戏报错诊断指南
 ```
@@ -42,7 +50,7 @@ vargo/
 
 | 类型 | 说明 |
 |------|------|
-| 场景 (scene) | 包含 saves/scene/，即场景或人物 |
+| 场景 (scene) | 包含 `Saves/scene/*.json`；列表里再细分为 场景/环境/素材/工具 |
 | 服装 (clothing) | 服装配件 |
 | 头发 (hair) | 发型配件 |
 | 变形 (morph) | 变形数据 |
@@ -112,22 +120,6 @@ VaM 的 `Saves/scene` 里不全是可游玩场景：有些是环境、角色/服
 内容级扫描是增量缓存的：第一次约 2 分钟（只读 .var），之后启动只校验文件大小/
 修改时间；新导入的 var 会在后台自动补扫。扫描未完成时，删除对话框会提示覆盖率。
 
-手动触发或刷新深度检查缓存：
-
-```bash
-python tests/scan_content.py          # 增量扫描 vargo.db
-python tests/scan_content.py --reset  # 清空缓存后全量重扫
-```
-
-整库体检（只读：数据库复制到临时目录后分析）：
-
-```bash
-python tests/analyze_safety.py --sample 0 --scan-content
-```
-
-体检内容：数据库/磁盘一致性（幽灵记录、未扫描文件）、删除计划是否会破坏
-其他已安装 var、场景 JSON 里的 UID 引用是否超出 meta 声明。
-
 ### 冗余与清理
 - 删除时只有"文件确实删掉"才移除数据库记录；被占用/无权限的文件会保留记录并报错，
   不会出现"删了又复活"（下次启动被当成新文件重新导入）
@@ -138,23 +130,7 @@ python tests/analyze_safety.py --sample 0 --scan-content
 - 可选**深度清理**（默认关闭）：额外删除没有任何已安装场景/预设可达的非场景包。
   VaM 允许在游戏里手动使用服装/头发/插件，所以这些包"没被场景引用"不等于"没用"，
   删除后只能重新下载；只在"只玩下载场景、不手动换装"时建议勾选
-
-冗余体检（只读，数据库复制到临时目录后分析）：
-
-```bash
-python tests/analyze_redundancy.py --scan-content --hash
-```
-
-体检三类问题：同一包的多余旧版本（VaM 只加载最高版本）、
-没有任何场景可达的孤儿包、内容完全相同的文件。
-
-旧版本清理也可以在命令行先预览 / 再执行：
-
-```bash
-python tests/cleanup_old_versions.py --scan-content      # 只读预览
-python tests/cleanup_old_versions.py --apply --yes       # 真正删除安全集合
-python tests/cleanup_old_versions.py --apply --yes --include-orphans  # 深度清理
-```
+- 清理结果会先预览再执行，执行后列出删除/保留的包与依赖
 
 ### 删除
 - 递归传递依赖分析
@@ -173,6 +149,19 @@ python tests/cleanup_old_versions.py --apply --yes --include-orphans  # 深度�
 - 列表按类型着色，显示大小、导入日期、依赖数、缺失依赖警告；支持按场景/名称/大小/时间/类型排序
 - 10 种类型筛选 + 关键字搜索，状态栏显示总数与筛选结果
 - 快捷键：↑/↓ 切换 Var，Delete 删除，Ctrl+F 搜索
+
+## 测试
+
+```bash
+python -m pytest tests -q       # 单元测试（68 个）
+python tests/gui_smoke.py       # 手动 GUI 冒烟（需要桌面环境）
+```
+
+压缩包排查：
+
+```bash
+python tests/diagnose_zip.py "D:\path\to\pack.zip" --extract
+```
 
 ## 构建
 
