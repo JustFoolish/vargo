@@ -1017,7 +1017,9 @@ class VargoApp:
              "  • 喜欢作者或收藏的包自动建议保留，不会被自动选中删除\n"
              "  • 可手动把某个包标为收藏、待定、可删，或恢复自动\n"
              "  • 删除只删除选中的「可删」zip；有未导入 var 时会提示会丢失多少\n"
-             "  • 包含喜欢作者的包要删除，必须由你手动选中并二次确认\n\n"
+             "  • 包含喜欢作者的包要删除，必须由你手动选中并二次确认\n"
+             "  • 🎬 预览包内场景：按需解压查看所有场景（含未导入），可直接在预览里标记源包\n"
+             "    加密包会使用设置里的密码；大包首次预览需要几分钟\n\n"
              "源包目录在「⚙ 设置 → 源包目录」中指定。"),
             ("🎬 场景可游玩度",
              "VaM 的 Saves/scene 里不全是可游玩场景。vargo 会读取场景 JSON 的 atom 组成：\n"
@@ -2280,6 +2282,8 @@ class VargoApp:
             archive_dir, self.colors,
             on_changed=self._refresh_var_list,
             on_save_dir=self._save_archive_dir,
+            zip_passwords=(self.config.get('zip_passwords')
+                           or [self.config.get('zip_password', '')]),
         )
         dialog.focus_set()
 

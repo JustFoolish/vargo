@@ -7,11 +7,13 @@ from typing import Dict, List, Optional
 from core.archive_manager import (
     ArchiveInfo, ArchiveManager, DELETE, KEEP, REVIEW, STATUS_LABELS,
 )
+from gui.archive_preview import ArchivePreviewWindow
 
 
 class ArchiveDialog(tk.Toplevel):
     def __init__(self, parent, database, addon_dir: str, archive_dir: str,
-                 colors: Dict[str, str], on_changed=None, on_save_dir=None):
+                 colors: Dict[str, str], on_changed=None, on_save_dir=None,
+                 zip_passwords=None):
         super().__init__(parent)
         self.parent = parent
         self.database = database
@@ -20,6 +22,7 @@ class ArchiveDialog(tk.Toplevel):
         self.colors = colors
         self.on_changed = on_changed
         self.on_save_dir = on_save_dir
+        self.zip_passwords = zip_passwords or []
 
         self.manager = ArchiveManager(database, addon_dir, self.archive_dir)
         self.infos: List[ArchiveInfo] = []
@@ -152,6 +155,8 @@ class ArchiveDialog(tk.Toplevel):
         tk.Label(right, text="已安装场景（可评分）", bg=self.colors['bg_card'],
                  fg=self.colors['text_primary'], font=('Segoe UI', 9, 'bold'),
                  anchor='w').pack(fill='x', padx=10, pady=(8, 2))
+        self._button(right, "🎬 预览包内场景（含未导入）", self._preview_selected,
+                     self.colors['accent_blue']).pack(fill='x', padx=10, pady=(0, 4))
         self.scene_list = tk.Listbox(right, height=8, bg=self.colors['bg_secondary'],
                                      fg=self.colors['text_primary'], relief='flat', bd=0,
                                      font=('Segoe UI', 9), selectbackground=self.colors['accent_blue'])
@@ -248,6 +253,40 @@ class ArchiveDialog(tk.Toplevel):
             messagebox.showinfo("提示", "当前没有「可删」的压缩包", parent=self)
             return
         self.tree.selection_set(paths)
+
+    def _preview_selected(self):
+        selected = self._selected_infos()
+        if not selected:
+            messagebox.showinfo("提示", "请先选中一个压缩包", parent=self)
+            return
+        info = selected[0]
+        ArchivePreviewWindow(
+            self, info.path, self.colors,
+            passwords=self.zip_passwords,
+            on_status=lambda status, path=info.path: self._mark_path(path, status),
+        )
+
+    def _mark_path(self, path: str, status: str):
+        info = next((item for item in self.infos if item.path == path), None)
+        if not info:
+            return False
+        if status == DELETE and info.favorite_author_names:
+            names = '、'.join(info.favorite_author_names)
+            if not messagebox.askyesno(
+                    "喜欢作者的作品",
+                    f"这个压缩包包含喜欢作者的作品：{names}\n\n确认要手动标为可删吗？",
+                    parent=self):
+                return False
+        self.manager.set_status(path, status)
+        self.manager.refresh(info)
+        if self.tree.exists(path):
+            values = list(self.tree.item(path, 'values'))
+            values[5] = STATUS_LABELS.get(info.auto_status, info.auto_status)
+            values[6] = STATUS_LABELS.get(info.status, info.status) + (
+                '*' if info.manual_status else '')
+            self.tree.item(path, values=values, tags=(info.status,))
+        self._update_summary()
+        return True
 
     def _set_selected_status(self, status: str):
         selected = self._selected_infos()
