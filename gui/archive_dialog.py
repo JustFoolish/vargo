@@ -5,9 +5,15 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional
 
 from core.archive_manager import (
-    ArchiveInfo, ArchiveManager, DELETE, KEEP, REVIEW, STATUS_LABELS,
+    ArchiveInfo, ArchiveManager, DELETE, KEEP, REVIEW,
 )
 from gui.archive_preview import ArchivePreviewWindow
+
+STATUS_DISPLAY = {
+    KEEP: '❤ 收藏',
+    REVIEW: '❓ 待定',
+    DELETE: '🗑 可删',
+}
 
 
 class ArchiveDialog(tk.Toplevel):
@@ -137,8 +143,10 @@ class ArchiveDialog(tk.Toplevel):
         for col, (text, width) in headings.items():
             self.tree.heading(col, text=text)
             self.tree.column(col, width=width, anchor='w' if col == 'name' else 'center')
-        self.tree.tag_configure(KEEP, foreground=self.colors['accent_green'])
-        self.tree.tag_configure(DELETE, foreground=self.colors['accent_red'])
+        self.tree.tag_configure(KEEP, foreground=self.colors['accent_green'],
+                                background='#12301f')
+        self.tree.tag_configure(DELETE, foreground=self.colors['accent_red'],
+                                background='#3a1717')
         self.tree.tag_configure(REVIEW, foreground=self.colors['text_secondary'])
         self.tree.pack(fill='both', expand=True, padx=6, pady=6)
         self.tree.bind('<<TreeviewSelect>>', lambda e: self._show_detail())
@@ -215,8 +223,8 @@ class ArchiveDialog(tk.Toplevel):
                 (f"{info.unimported_count} / {ArchiveManager.format_size(info.unimported_bytes)}"
                  if info.unimported_count else '—'),
                 info.scene_summary,
-                STATUS_LABELS.get(info.auto_status, info.auto_status),
-                STATUS_LABELS.get(info.status, info.status) + ('*' if info.manual_status else ''),
+                STATUS_DISPLAY.get(info.auto_status, info.auto_status),
+                STATUS_DISPLAY.get(info.status, info.status) + ('*' if info.manual_status else ''),
             )
             self.tree.insert('', 'end', iid=info.path, values=values, tags=(info.status,))
         for path in selected:
@@ -281,8 +289,8 @@ class ArchiveDialog(tk.Toplevel):
         self.manager.refresh(info)
         if self.tree.exists(path):
             values = list(self.tree.item(path, 'values'))
-            values[5] = STATUS_LABELS.get(info.auto_status, info.auto_status)
-            values[6] = STATUS_LABELS.get(info.status, info.status) + (
+            values[5] = STATUS_DISPLAY.get(info.auto_status, info.auto_status)
+            values[6] = STATUS_DISPLAY.get(info.status, info.status) + (
                 '*' if info.manual_status else '')
             self.tree.item(path, values=values, tags=(info.status,))
         self._update_summary()
@@ -308,7 +316,7 @@ class ArchiveDialog(tk.Toplevel):
             self.manager.refresh(info)
             if self.tree.exists(info.path):
                 values = list(self.tree.item(info.path, 'values'))
-                values[6] = STATUS_LABELS.get(info.status, info.status) + (
+                values[6] = STATUS_DISPLAY.get(info.status, info.status) + (
                     '*' if info.manual_status else '')
                 self.tree.item(info.path, values=values, tags=(info.status,))
         self._update_summary()
@@ -384,9 +392,9 @@ class ArchiveDialog(tk.Toplevel):
             + (f"喜欢作者: {'、'.join(info.favorite_author_names)}"
                f"（{info.favorite_author_count} 个 var）\n"
                if info.favorite_author_names else "")
-            + f"自动建议: {STATUS_LABELS.get(info.auto_status, info.auto_status)}"
+            + f"自动建议: {STATUS_DISPLAY.get(info.auto_status, info.auto_status)}"
             f"（{info.auto_reason}）\n"
-            f"我的决定: {STATUS_LABELS.get(info.status, info.status)}"
+            f"我的决定: {STATUS_DISPLAY.get(info.status, info.status)}"
             + ("（手动）" if info.manual_status else "（自动）")
         )
         self.detail_text.config(state='normal')
@@ -396,9 +404,17 @@ class ArchiveDialog(tk.Toplevel):
 
         self.scene_list.delete(0, 'end')
         for scene in info.installed_scenes:
-            icon = '❤' if (scene.rating == 2 or scene.author_favorite) else {
-                1: '👍', 0: '·', -1: '👎'}.get(scene.rating, '·')
-            self.scene_list.insert('end', f"{icon} {scene.name}")
+            if scene.rating == 2:
+                status_text = '❤ 收藏'
+            elif scene.author_favorite:
+                status_text = '❤ 作者'
+            elif scene.rating == 1:
+                status_text = '👍 喜欢'
+            elif scene.rating == -1:
+                status_text = '👎 不喜欢'
+            else:
+                status_text = '· 未评分'
+            self.scene_list.insert('end', f"{status_text}  {scene.name}")
         self.current_scene = None
 
         self.unimported_text.config(state='normal')
@@ -431,8 +447,8 @@ class ArchiveDialog(tk.Toplevel):
             info = self.current_info
             values = list(self.tree.item(info.path, 'values'))
             values[4] = info.scene_summary
-            values[5] = STATUS_LABELS.get(info.auto_status, info.auto_status)
-            values[6] = STATUS_LABELS.get(info.status, info.status) + (
+            values[5] = STATUS_DISPLAY.get(info.auto_status, info.auto_status)
+            values[6] = STATUS_DISPLAY.get(info.status, info.status) + (
                 '*' if info.manual_status else '')
             self.tree.item(info.path, values=values, tags=(info.status,))
         self._update_summary()

@@ -2116,11 +2116,8 @@ class VargoApp:
                     dep_count, missing = 0, 0
             missing_total += 1 if missing else 0
             rating = ratings.get(var.name, 0)
-            if rating == 2 or versioning.author_of(var.name).lower() in favorite_authors:
-                rating_mark = '❤ '
-            else:
-                rating_mark = {1: '👍 ', -1: '👎 '}.get(rating, '')
-            info_text = f"{rating_mark}{size_str} · {date_str} · {dep_count} 依赖"
+            author_favorite = versioning.author_of(var.name).lower() in favorite_authors
+            info_text = f"{size_str} · {date_str} · {dep_count} 依赖"
             var_type_val = var.var_type.value if var.var_type else 'unknown'
             self.var_canvas.add_item(
                 var_name=var.name,
@@ -2134,6 +2131,8 @@ class VargoApp:
                 missing_deps=missing,
                 dep_count=dep_count,
                 scene_kind=getattr(var, 'scene_kind', ''),
+                rating=rating,
+                author_favorite=author_favorite,
             )
 
         self.var_canvas.render()

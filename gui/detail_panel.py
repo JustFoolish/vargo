@@ -194,6 +194,21 @@ class DetailPanel(Frame):
         name_row.pack(fill='x', pady=(0, 4))
         Label(name_row, text=type_label, bg=type_color, fg='#ffffff',
               font=('Segoe UI', 8, 'bold'), padx=6, pady=2).pack(side='left', padx=(0, 6))
+        rating = var_info.get('rating', 0)
+        author_favorite = bool(var_info.get('author_favorite'))
+        if rating == 2:
+            badge_text, badge_color = '❤ 收藏', '#e74c3c'
+        elif author_favorite:
+            badge_text, badge_color = '❤ 作者', '#e74c3c'
+        elif rating == 1:
+            badge_text, badge_color = '👍 喜欢', '#2ecc71'
+        elif rating == -1:
+            badge_text, badge_color = '👎 不喜欢', '#e67e22'
+        else:
+            badge_text, badge_color = '', ''
+        if badge_text:
+            Label(name_row, text=badge_text, bg=badge_color, fg='#ffffff',
+                  font=('Segoe UI', 8, 'bold'), padx=7, pady=2).pack(side='left', padx=(0, 6))
         name_label = Label(name_row, text=var_info.get('name', 'N/A'), bg=self.BG,
                            fg='#ffffff', font=('Segoe UI', 12, 'bold'),
                            anchor='w', justify='left', wraplength=self._wrap_width)

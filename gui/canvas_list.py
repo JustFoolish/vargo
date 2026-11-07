@@ -109,7 +109,8 @@ class VarCanvas(Frame):
     def add_item(self, var_name: str, creator: str, package_name: str = "",
                  thumb_path: Optional[str] = None, data: Any = None, info_text: str = "",
                  var_type: str = "", has_image: bool = True,
-                 missing_deps: int = 0, dep_count: int = 0, scene_kind: str = ""):
+                 missing_deps: int = 0, dep_count: int = 0, scene_kind: str = "",
+                 rating: int = 0, author_favorite: bool = False):
         item = {
             'name': var_name,
             'creator': creator,
@@ -122,6 +123,8 @@ class VarCanvas(Frame):
             'missing_deps': missing_deps,
             'dep_count': dep_count,
             'scene_kind': scene_kind,
+            'rating': rating,
+            'author_favorite': author_favorite,
         }
         self.items.append(item)
         if self._match_item(item):
@@ -227,13 +230,41 @@ class VarCanvas(Frame):
             type_label = self.SCENE_KIND_LABELS[scene_kind]
             type_color = self.SCENE_KIND_COLORS.get(scene_kind, type_color)
 
+        rating = item.get('rating', 0)
+        author_favorite = item.get('author_favorite', False)
+        if rating == 2 or author_favorite:
+            self.canvas.create_rectangle(x + 1, y + 6, x + 4, y + self.item_height - 10,
+                                          fill='#e74c3c', outline='')
+        elif rating == -1:
+            self.canvas.create_rectangle(x + 1, y + 6, x + 4, y + self.item_height - 10,
+                                          fill='#e67e22', outline='')
+
         chip_w = 46
         self.canvas.create_rounded_rect(text_x, name_y - 9, text_x + chip_w, name_y + 9,
                                         r=4, fill=type_color, outline='')
         self.canvas.create_text(text_x + chip_w / 2, name_y, text=type_label,
                                 fill='#ffffff', font=('Segoe UI', 7, 'bold'))
 
-        name_x = text_x + chip_w + 8
+        badge_w = 0
+        if rating == 2:
+            badge_text, badge_color = '❤ 收藏', '#e74c3c'
+        elif author_favorite:
+            badge_text, badge_color = '❤ 作者', '#e74c3c'
+        elif rating == 1:
+            badge_text, badge_color = '👍 喜欢', '#2ecc71'
+        elif rating == -1:
+            badge_text, badge_color = '👎 不喜欢', '#e67e22'
+        else:
+            badge_text, badge_color = '', ''
+        if badge_text:
+            badge_x = text_x + chip_w + 6
+            badge_w = 68
+            self.canvas.create_rounded_rect(badge_x, name_y - 10, badge_x + badge_w, name_y + 10,
+                                            r=5, fill=badge_color, outline='')
+            self.canvas.create_text(badge_x + badge_w / 2, name_y, text=badge_text,
+                                    fill='#ffffff', font=('Segoe UI', 7, 'bold'))
+
+        name_x = text_x + chip_w + (badge_w + 8 if badge_w else 8)
         name_width = width - (name_x - x) - 10
         self.canvas.create_text(name_x, name_y,
                                  text=self._truncate(item['name'], name_width),
