@@ -254,6 +254,16 @@ class ArchiveDialog(tk.Toplevel):
         if not selected:
             messagebox.showinfo("提示", "请先选中压缩包", parent=self)
             return
+        if status == DELETE:
+            favorite = [info for info in selected if info.favorite_author_names]
+            if favorite:
+                names = sorted({n for info in favorite for n in info.favorite_author_names})
+                if not messagebox.askyesno(
+                        "喜欢作者的作品",
+                        f"选中的压缩包包含喜欢作者的作品：\n{'、'.join(names)}\n\n"
+                        f"自动建议是保留。确认要手动标为可删吗？",
+                        parent=self):
+                    return
         for info in selected:
             self.manager.set_status(info.path, status)
             self.manager.refresh(info)
@@ -282,6 +292,9 @@ class ArchiveDialog(tk.Toplevel):
         note = f"将永久删除 {len(removable)} 个压缩包，释放 {ArchiveManager.format_size(total)}。"
         if unimported:
             note += f"\n其中有 {unimported} 个未导入的 var，删除后会丢失。"
+        favorite = sorted({n for info in removable for n in info.favorite_author_names})
+        if favorite:
+            note += f"\n\n注意：其中包含喜欢作者的作品（{'、'.join(favorite)}），这是你手动选择的删除。"
         note += "\n\n不会删除 AddonPackages 里已安装的 var。继续？"
         if not messagebox.askyesno("确认删除源包", note, parent=self):
             return
@@ -329,7 +342,10 @@ class ArchiveDialog(tk.Toplevel):
             f"包内 var: {info.var_count}  已安装: {info.installed_count}  "
             f"未导入: {info.unimported_count} ({ArchiveManager.format_size(info.unimported_bytes)})\n"
             f"已装场景: {len(info.installed_scenes)}  {info.scene_summary}\n"
-            f"自动建议: {STATUS_LABELS.get(info.auto_status, info.auto_status)}"
+            + (f"喜欢作者: {'、'.join(info.favorite_author_names)}"
+               f"（{info.favorite_author_count} 个 var）\n"
+               if info.favorite_author_names else "")
+            + f"自动建议: {STATUS_LABELS.get(info.auto_status, info.auto_status)}"
             f"（{info.auto_reason}）\n"
             f"我的决定: {STATUS_LABELS.get(info.status, info.status)}"
             + ("（手动）" if info.manual_status else "（自动）")
@@ -341,7 +357,8 @@ class ArchiveDialog(tk.Toplevel):
 
         self.scene_list.delete(0, 'end')
         for scene in info.installed_scenes:
-            icon = {2: '❤', 1: '👍', -1: '👎'}.get(scene.rating, '·')
+            icon = '❤' if (scene.rating == 2 or scene.author_favorite) else {
+                1: '👍', 0: '·', -1: '👎'}.get(scene.rating, '·')
             self.scene_list.insert('end', f"{icon} {scene.name}")
         self.current_scene = None
 

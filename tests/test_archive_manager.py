@@ -143,3 +143,74 @@ def test_delete_archive_removes_file_and_clears_status(tmp_path):
     assert freed > 0
     assert not os.path.exists(archive)
     assert manager.database.get_archive_statuses().get(archive) is None
+
+
+def test_favorite_author_keeps_all_works_even_unimported(tmp_path):
+    db, addon = build(tmp_path)
+    make_var(addon, 'Fav.Scene.1')  # 安装的是同作者场景
+    Scanner(db, str(addon)).scan_all()
+    db.set_favorite_author('Fav')
+
+    # zip 里放的是同作者一个完全没安装的作品
+    src = tmp_path / 'src'
+    unimported = make_var(src, 'Fav.Other.1')
+    archive = make_zip(tmp_path / 'archives' / 'fav.zip', [unimported])
+    manager = ArchiveManager(db, str(addon), str(tmp_path / 'archives'))
+    info = manager.scan()[0]
+
+    assert info.favorite_author_names == ['Fav']
+    assert info.favorite_author_count == 1
+    assert info.auto_status == KEEP
+    assert '喜欢作者' in info.auto_reason
+
+
+def test_favorite_author_counts_installed_scene_as_favorite(tmp_path):
+    db, addon = build(tmp_path)
+    scene = make_var(addon, 'Fav.Scene.1')
+    Scanner(db, str(addon)).scan_all()
+    db.set_favorite_author('Fav')
+    archive = make_zip(tmp_path / 'archives' / 'fav_installed.zip', [scene])
+
+    manager = ArchiveManager(db, str(addon), str(tmp_path / 'archives'))
+    info = manager.scan()[0]
+    assert info.favorite_count == 1
+    assert info.unrated_count == 0
+    assert info.auto_status == KEEP
+    assert info.installed_scenes[0].author_favorite is True
+
+
+def test_favorite_plugin_author_does_not_keep_all_archives(tmp_path):
+    """喜欢一个只做插件的作者，不应把所有引用该插件的包都保留。"""
+    db, addon = build(tmp_path)
+    make_var(addon, 'Plugin.Pack.1', scene=False)
+    Scanner(db, str(addon)).scan_all()
+    db.set_favorite_author('Plugin')
+
+    src = tmp_path / 'src'
+    unimported = make_var(src, 'Other.Scene.1')
+    make_zip(tmp_path / 'archives' / 'plugin_user.zip', [unimported])
+    manager = ArchiveManager(db, str(addon), str(tmp_path / 'archives'))
+    info = manager.scan()[0]
+
+    assert info.favorite_author_names == []
+    assert info.auto_status == REVIEW
+
+
+def test_favorite_author_zip_can_only_be_deleted_by_manual_override(tmp_path):
+    db, addon = build(tmp_path)
+    make_var(addon, 'Fav.Scene.1')
+    Scanner(db, str(addon)).scan_all()
+    db.set_favorite_author('Fav')
+    src = tmp_path / 'src'
+    archive = make_zip(tmp_path / 'archives' / 'fav_manual.zip',
+                       [make_var(src, 'Fav.Other.1')])
+    manager = ArchiveManager(db, str(addon), str(tmp_path / 'archives'))
+
+    info = manager.scan()[0]
+    assert info.auto_status == KEEP
+    assert info.status == KEEP
+
+    db.set_archive_status(archive, DELETE)
+    info = manager.scan()[0]
+    assert info.status == DELETE
+    assert info.manual_status == DELETE

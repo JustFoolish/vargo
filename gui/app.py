@@ -578,7 +578,8 @@ class VargoApp:
                                          on_open_var=self._navigate_to_var,
                                          on_open_folder=self._open_file_location,
                                          on_copy=self._copy_to_clipboard,
-                                         on_rate=self._rate_selected_var)
+                                         on_rate=self._rate_selected_var,
+                                         on_toggle_author=self._toggle_favorite_author)
         self.detail_panel.pack(fill='both', expand=True, padx=10, pady=(0, 10))
 
     def _toggle_import_panel(self):
@@ -1006,15 +1007,17 @@ class VargoApp:
              "  • ❤ 收藏：该场景所在压缩包建议保留，不会自动清理\n"
              "  • 👍 喜欢：保留，压缩包标记为待定\n"
              "  • 👎 不喜欢：没有收藏、且已装场景全部不喜欢时，压缩包建议可删\n"
-             "  • 清除评分：回到未评级\n\n"
+             "  • 清除评分：回到未评级\n"
+             "  • ❤ 喜欢作者：该作者所有已安装作品进入收藏清单，包含其作品的 zip 建议保留\n\n"
              "评分只作用于已安装场景；它不会直接删除任何东西，只影响「📦 源包」窗口的建议。"),
             ("📦 源包收藏与清理",
              "用于清理外部下载目录里的 .zip（不清理 AddonPackages）：\n"
              "  • 扫描每个压缩包，显示包内 var 数、已安装数、未导入数与体积\n"
-             "  • 汇总包内已安装场景的评分，给出 收藏/待定/可删 建议\n"
+             "  • 汇总包内已安装场景的评分和喜欢的作者，给出 收藏/待定/可删 建议\n"
+             "  • 喜欢作者或收藏的包自动建议保留，不会被自动选中删除\n"
              "  • 可手动把某个包标为收藏、待定、可删，或恢复自动\n"
              "  • 删除只删除选中的「可删」zip；有未导入 var 时会提示会丢失多少\n"
-             "  • 收藏包不会被批量删除；已安装的 var 完全不受影响\n\n"
+             "  • 包含喜欢作者的包要删除，必须由你手动选中并二次确认\n\n"
              "源包目录在「⚙ 设置 → 源包目录」中指定。"),
             ("🎬 场景可游玩度",
              "VaM 的 Saves/scene 里不全是可游玩场景。vargo 会读取场景 JSON 的 atom 组成：\n"
@@ -2084,8 +2087,14 @@ class VargoApp:
         self.var_canvas.clear()
         vars = self.db.get_all_vars()
         ratings = self.db.get_var_ratings()
+        favorite_authors = self.db.get_favorite_authors()
+
+        def is_favorite(var) -> bool:
+            return (ratings.get(var.name, 0) == 2
+                    or versioning.author_of(var.name).lower() in favorite_authors)
+
         if getattr(self, 'favorite_only_var', None) and self.favorite_only_var.get():
-            vars = [v for v in vars if ratings.get(v.name, 0) == 2]
+            vars = [v for v in vars if is_favorite(v)]
         if getattr(self, 'playable_only_var', None) and self.playable_only_var.get():
             vars = [v for v in vars
                     if v.var_type.value != 'scene' or not v.scene_kind
@@ -2105,7 +2114,10 @@ class VargoApp:
                     dep_count, missing = 0, 0
             missing_total += 1 if missing else 0
             rating = ratings.get(var.name, 0)
-            rating_mark = {2: '❤ ', 1: '👍 ', -1: '👎 '}.get(rating, '')
+            if rating == 2 or versioning.author_of(var.name).lower() in favorite_authors:
+                rating_mark = '❤ '
+            else:
+                rating_mark = {1: '👍 ', -1: '👎 '}.get(rating, '')
             info_text = f"{rating_mark}{size_str} · {date_str} · {dep_count} 依赖"
             var_type_val = var.var_type.value if var.var_type else 'unknown'
             self.var_canvas.add_item(
@@ -2128,7 +2140,7 @@ class VargoApp:
         playable_count = sum(1 for v in vars
                              if v.var_type and v.var_type.value == 'scene'
                              and getattr(v, 'scene_kind', '') == 'playable')
-        favorite_count = sum(1 for v in vars if ratings.get(v.name, 0) == 2)
+        favorite_count = sum(1 for v in vars if is_favorite(v))
         acc_count = len(vars) - main_count
         self.list_stats_label.config(
             text=f"场景 {main_count}（可游玩 {playable_count}） · 配件 {acc_count} · ❤ {favorite_count}")
@@ -2187,6 +2199,9 @@ class VargoApp:
         if not var_info:
             return
         var_info['rating'] = self.db.get_var_rating(var_name)
+        author = versioning.author_of(var_name)
+        var_info['author'] = author
+        var_info['author_favorite'] = author.lower() in self.db.get_favorite_authors()
 
         # 兜底：老接口返回的是字符串依赖，转成带解析状态的结构
         dependencies = var_info.get('dependencies') or []
@@ -2237,6 +2252,17 @@ class VargoApp:
         if not self.db or not self._selected_var_name:
             return
         self.db.set_var_rating(self._selected_var_name, rating)
+        self._refresh_var_list()
+        for item in self.var_canvas.filtered_items:
+            if item['name'] == self._selected_var_name:
+                self._on_var_selected(item)
+                break
+
+    def _toggle_favorite_author(self, author: str):
+        if not self.db or not author:
+            return
+        favorites = self.db.get_favorite_authors()
+        self.db.set_favorite_author(author, author.lower() not in favorites)
         self._refresh_var_list()
         for item in self.var_canvas.filtered_items:
             if item['name'] == self._selected_var_name:

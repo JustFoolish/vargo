@@ -94,6 +94,11 @@ class Database:
                     updated_at TIMESTAMP NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS favorite_authors (
+                    author TEXT PRIMARY KEY,
+                    updated_at TIMESTAMP NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_vars_name ON vars(name);
                 CREATE INDEX IF NOT EXISTS idx_dep_depender ON dependency_graph(depender);
                 CREATE INDEX IF NOT EXISTS idx_dep_dependee ON dependency_graph(dependee);
@@ -216,6 +221,24 @@ class Database:
         with self._get_connection() as conn:
             return {row['path']: row['status']
                     for row in conn.execute("SELECT path, status FROM archive_status")}
+
+    def set_favorite_author(self, author: str, favorite: bool = True):
+        key = (author or '').strip().lower()
+        if not key:
+            return
+        with self._get_connection() as conn:
+            if favorite:
+                conn.execute("""
+                    INSERT OR REPLACE INTO favorite_authors (author, updated_at)
+                    VALUES (?, ?)
+                """, (key, datetime.now().isoformat()))
+            else:
+                conn.execute("DELETE FROM favorite_authors WHERE author = ?", (key,))
+
+    def get_favorite_authors(self) -> Set[str]:
+        with self._get_connection() as conn:
+            return {row['author'].lower()
+                    for row in conn.execute("SELECT author FROM favorite_authors")}
 
     def remove_var(self, var_name: str) -> bool:
         with self._get_connection() as conn:

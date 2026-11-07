@@ -34,6 +34,11 @@ def base_name(name: str) -> str:
     return split_name(name)[0]
 
 
+def author_of(name: str) -> str:
+    """包名里的作者（第一段，VaM 文件名规则 Creator.Package.Version）。"""
+    return name.split('.', 1)[0]
+
+
 def version_of(name: str) -> int:
     return split_name(name)[1]
 

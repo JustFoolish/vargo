@@ -54,7 +54,7 @@ class DetailPanel(Frame):
 
     def __init__(self, parent, thumb_size: int = 200, on_batch_delete=None,
                  on_view_batch=None, on_open_var=None, on_open_folder=None, on_copy=None,
-                 on_rate=None):
+                 on_rate=None, on_toggle_author=None):
         super().__init__(parent, bg=self.BG)
         self.thumb_size = thumb_size
         self.thumbnail_cache = {}
@@ -64,6 +64,7 @@ class DetailPanel(Frame):
         self.on_open_folder = on_open_folder
         self.on_copy = on_copy
         self.on_rate = on_rate
+        self.on_toggle_author = on_toggle_author
         self._current_batch_id = None
         self._wrap_width = 420
 
@@ -238,7 +239,7 @@ class DetailPanel(Frame):
                                 lambda: self.on_copy(path_text), '#5d6d7e')
 
         # ---- 收藏与评分 ----
-        if self.on_rate:
+        if self.on_rate and var_info.get('rating') is not None:
             rating = var_info.get('rating', 0)
             rating_labels = {2: '❤ 已收藏', 1: '👍 喜欢', -1: '👎 不喜欢', 0: '未评分'}
             rate_section = self._section('⭐ 收藏与评分', rating_labels.get(rating, '未评分'))
@@ -255,6 +256,24 @@ class DetailPanel(Frame):
                   text='评分会汇总到「📦 源包」窗口，用于建议哪些 zip 可以清理。',
                   bg=self.BG, fg='#6b7d8f', font=('Segoe UI', 8),
                   anchor='w', justify='left', wraplength=self._wrap_width).pack(fill='x', pady=(4, 0))
+
+            author = var_info.get('author') or ''
+            if author and self.on_toggle_author:
+                author_row = Frame(rate_section, bg=self.BG)
+                author_row.pack(fill='x', pady=(6, 0))
+                favorite = bool(var_info.get('author_favorite'))
+                Label(author_row, text=f'作者：{author}', bg=self.BG,
+                      fg='#a0b4c8', font=('Segoe UI', 9)).pack(side='left')
+                self._action_button(
+                    author_row,
+                    '💔 取消喜欢作者' if favorite else '❤ 喜欢作者',
+                    lambda: self.on_toggle_author(author),
+                    '#2ecc71' if favorite else '#5d6d7e')
+                Label(rate_section,
+                      text='喜欢作者后，该作者的所有作品都会进入收藏清单，源包建议保留；'
+                           '仍需你手动选择才能删除。',
+                      bg=self.BG, fg='#6b7d8f', font=('Segoe UI', 8),
+                      anchor='w', justify='left', wraplength=self._wrap_width).pack(fill='x', pady=(2, 0))
 
         # ---- 依赖 ----
         dep_section = self._section('📦 依赖', f'{len(dependencies)} 个'
