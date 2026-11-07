@@ -278,8 +278,8 @@ class ArchiveDialog(tk.Toplevel):
         )
 
     def _on_preview_imported(self, path: str, scene_name: str = ''):
-        """预览里导入场景后，先把源包标为收藏并刷新覆盖率。"""
-        self._mark_path(path, KEEP)
+        """预览里导入场景后，源包先标为待定，等你游玩评分后再决定保留/删除。"""
+        self._mark_path(path, REVIEW)
         self._load()
 
     def _mark_path(self, path: str, status: str):

@@ -277,10 +277,11 @@ class ArchivePreviewWindow(tk.Toplevel):
         self._importing = False
         self.import_btn.config(state='normal')
         if success:
-            self.status_label.config(text=f"已导入：{message}")
+            self.status_label.config(text=f"已导入，源包标为待定：{message}")
             if self.on_imported:
                 self.on_imported(scene_name)
-            messagebox.showinfo("导入完成", message, parent=self)
+            messagebox.showinfo("导入完成", message + "\n\n源包已标为待定，试玩评分后再决定保留/删除。",
+                                parent=self)
         else:
             self.status_label.config(text="导入失败")
             messagebox.showerror("导入失败", message, parent=self)
