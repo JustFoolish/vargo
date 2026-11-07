@@ -1,5 +1,7 @@
 {
     "addon_packages_dir": "",
     "db_path": "vargo.db",
-    "zip_passwords": []
+    "zip_passwords": [],
+    "library_dirs": [],
+    "archive_dirs": []
 }

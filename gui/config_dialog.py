@@ -51,6 +51,7 @@ class ConfigDialog:
             'db_path': 'vargo.db',
             'game_exe': '',
             'library_dirs': [],
+            'archive_dirs': [],
         }
 
     def _save_config(self):
@@ -147,6 +148,22 @@ class ConfigDialog:
         Label(row4, text="（其他AddonPackages目录，用于从中导入）", bg=self.colors['bg_primary'],
               fg=self.colors['text_secondary'], font=('Segoe UI', 8)).pack(side='left')
 
+        # 源包目录（下载的 zip 存放位置）
+        row5 = Frame(content, bg=self.colors['bg_primary'])
+        row5.pack(fill='x', pady=8)
+        Label(row5, text="源包目录:", bg=self.colors['bg_primary'],
+              fg=self.colors['text_secondary'], font=('Segoe UI', 10), width=20, anchor='w').pack(side='left')
+        self.archive_dir_var = Entry(row5, font=('Segoe UI', 10), bg=self.colors['bg_secondary'],
+                                     fg=self.colors['text_primary'], insertbackground=self.colors['text_primary'],
+                                     relief='flat', bd=0, width=35)
+        self.archive_dir_var.pack(side='left', fill='x', expand=True, padx=(0, 10))
+        archive_dirs = self.config.get('archive_dirs', [])
+        if archive_dirs:
+            self.archive_dir_var.insert(0, archive_dirs[0] if isinstance(archive_dirs, list) else str(archive_dirs))
+        self._make_btn(row5, "浏览...", self._browse_archive_dir, self.colors['accent_blue']).pack(side='left')
+        Label(row5, text="（存放下载 .zip 的目录，用于收藏/清理）", bg=self.colors['bg_primary'],
+              fg=self.colors['text_secondary'], font=('Segoe UI', 8)).pack(side='left')
+
         btn_frame = Frame(self.dialog, bg=self.colors['bg_primary'])
         btn_frame.pack(pady=20)
 
@@ -204,6 +221,12 @@ class ConfigDialog:
             self.library_dir_var.delete(0, 'end')
             self.library_dir_var.insert(0, path)
 
+    def _browse_archive_dir(self):
+        path = filedialog.askdirectory(title="选择存放下载 .zip 的目录")
+        if path:
+            self.archive_dir_var.delete(0, 'end')
+            self.archive_dir_var.insert(0, path)
+
     def _save(self):
         addon_dir = self.addon_dir_var.get().strip()
         db_path = self.db_path_var.get().strip()
@@ -224,6 +247,8 @@ class ConfigDialog:
         self.config['game_exe'] = self.game_exe_var.get().strip()
         library_dir = self.library_dir_var.get().strip()
         self.config['library_dirs'] = [library_dir] if library_dir else []
+        archive_dir = self.archive_dir_var.get().strip()
+        self.config['archive_dirs'] = [archive_dir] if archive_dir else []
 
         if self._save_config():
             self.dialog.destroy()
@@ -245,6 +270,8 @@ class ConfigDialog:
         self.config['game_exe'] = self.game_exe_var.get().strip()
         library_dir = self.library_dir_var.get().strip()
         self.config['library_dirs'] = [library_dir] if library_dir else []
+        archive_dir = self.archive_dir_var.get().strip()
+        self.config['archive_dirs'] = [archive_dir] if archive_dir else []
         self._save_config()
 
         self.dialog.destroy()

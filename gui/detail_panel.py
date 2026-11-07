@@ -53,7 +53,8 @@ class DetailPanel(Frame):
     }
 
     def __init__(self, parent, thumb_size: int = 200, on_batch_delete=None,
-                 on_view_batch=None, on_open_var=None, on_open_folder=None, on_copy=None):
+                 on_view_batch=None, on_open_var=None, on_open_folder=None, on_copy=None,
+                 on_rate=None):
         super().__init__(parent, bg=self.BG)
         self.thumb_size = thumb_size
         self.thumbnail_cache = {}
@@ -62,6 +63,7 @@ class DetailPanel(Frame):
         self.on_open_var = on_open_var
         self.on_open_folder = on_open_folder
         self.on_copy = on_copy
+        self.on_rate = on_rate
         self._current_batch_id = None
         self._wrap_width = 420
 
@@ -234,6 +236,25 @@ class DetailPanel(Frame):
                                 lambda: self.on_copy(var_info.get('name', '')), '#5d6d7e')
             self._action_button(actions, '复制路径',
                                 lambda: self.on_copy(path_text), '#5d6d7e')
+
+        # ---- 收藏与评分 ----
+        if self.on_rate:
+            rating = var_info.get('rating', 0)
+            rating_labels = {2: '❤ 已收藏', 1: '👍 喜欢', -1: '👎 不喜欢', 0: '未评分'}
+            rate_section = self._section('⭐ 收藏与评分', rating_labels.get(rating, '未评分'))
+            rate_row = Frame(rate_section, bg=self.BG)
+            rate_row.pack(fill='x', pady=(4, 0))
+            for label, value, color in (
+                    ('❤ 收藏', 2, '#2ecc71'),
+                    ('👍 喜欢', 1, '#4a9eff'),
+                    ('👎 不喜欢', -1, '#e67e22'),
+                    ('清除评分', 0, '#5d6d7e')):
+                self._action_button(rate_row, label,
+                                    lambda v=value: self.on_rate(v), color)
+            Label(rate_section,
+                  text='评分会汇总到「📦 源包」窗口，用于建议哪些 zip 可以清理。',
+                  bg=self.BG, fg='#6b7d8f', font=('Segoe UI', 8),
+                  anchor='w', justify='left', wraplength=self._wrap_width).pack(fill='x', pady=(4, 0))
 
         # ---- 依赖 ----
         dep_section = self._section('📦 依赖', f'{len(dependencies)} 个'

@@ -44,6 +44,7 @@ from core.content_scanner import ContentScanner
 from core.redundancy import RedundancyAnalyzer
 from core.var_parser import VarParser
 from gui.canvas_list import VarCanvas
+from gui.archive_dialog import ArchiveDialog
 from gui.detail_panel import DetailPanel
 from gui.config_dialog import ConfigDialog
 from gui.delete_dialog import DeleteConfirmDialog, BatchDeleteConfirmDialog
@@ -96,6 +97,8 @@ class VargoApp:
         self.current_import_dir: Optional[str] = None
         self._import_missing_fills: dict = {}
         self._import_updates: dict = {}
+        self._selected_var_name: Optional[str] = None
+        self._selected_item: Optional[dict] = None
         self.is_scanning = False
         self.scan_cancelled = False
 
@@ -143,7 +146,8 @@ class VargoApp:
 
     def _save_default_config(self):
         default_config = {'addon_packages_dir': '', 'db_path': 'vargo.db',
-                          'zip_password': '', 'zip_passwords': []}
+                          'zip_password': '', 'zip_passwords': [],
+                          'library_dirs': [], 'archive_dirs': []}
         try:
             with open(self.config_path, 'w', encoding='utf-8') as f:
                 json.dump(default_config, f, indent=4, ensure_ascii=False)
@@ -175,6 +179,7 @@ class VargoApp:
         self._make_header_btn(btn_frame, "⚙ 设置", self._open_config).pack(side='left', padx=2)
         self._make_header_btn(btn_frame, "📁 目录", self._open_addon_dir).pack(side='left', padx=2)
         self._make_header_btn(btn_frame, "📚 资料库", self._open_library_import).pack(side='left', padx=2)
+        self._make_header_btn(btn_frame, "📦 源包", self._open_archive_manager).pack(side='left', padx=2)
         self._make_header_btn(btn_frame, "🧹 清理旧版", self._open_redundancy_cleanup).pack(side='left', padx=2)
         self._make_header_btn(btn_frame, "▶ 启动", self._launch_game,
                               highlight_color=self.colors['accent_green']).pack(side='left', padx=2)
@@ -333,6 +338,16 @@ class VargoApp:
             activeforeground=self.colors['text_primary'],
             font=('Segoe UI', 8), bd=0, highlightthickness=0,
             cursor='hand1').pack(side='left')
+        self.favorite_only_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            scene_filter_frame, text="❤ 仅显示收藏",
+            variable=self.favorite_only_var, command=self._refresh_var_list,
+            bg=self.colors['bg_card'], fg=self.colors['accent_green'],
+            selectcolor=self.colors['bg_secondary'],
+            activebackground=self.colors['bg_card'],
+            activeforeground=self.colors['accent_green'],
+            font=('Segoe UI', 8), bd=0, highlightthickness=0,
+            cursor='hand1').pack(side='left', padx=(14, 0))
 
         list_card = self._make_card(left_container)
         list_card.grid(row=2, column=0, sticky='nsew')
@@ -562,7 +577,8 @@ class VargoApp:
                                          on_view_batch=self._view_batch,
                                          on_open_var=self._navigate_to_var,
                                          on_open_folder=self._open_file_location,
-                                         on_copy=self._copy_to_clipboard)
+                                         on_copy=self._copy_to_clipboard,
+                                         on_rate=self._rate_selected_var)
         self.detail_panel.pack(fill='both', expand=True, padx=10, pady=(0, 10))
 
     def _toggle_import_panel(self):
@@ -943,6 +959,7 @@ class VargoApp:
              "  • 解压密码：用于解压加密 .zip 压缩包，可填多个（每行一个）\n"
              "  • 游戏路径：VaM.exe 路径，用于「启动游戏」按钮\n"
              "  • 资料库目录：其他 AddonPackages 目录，用于从中导入 var\n"
+             "  • 源包目录：存放下载 .zip 的目录，用于「📦 源包」收藏/清理\n"
              "  • 基于AddonPackages初始化数据库：清空现有数据，重新扫描目录"),
             ("📥 导入 Var",
              "支持多种导入方式：\n"
@@ -984,6 +1001,21 @@ class VargoApp:
              "  • 后台会做内容级深度检查（扫描场景/预设 JSON 里的 UID 引用），完成后保护更准确\n"
              "  • 不可删除的 var 会显示依赖者列表，可点击跳转查看\n"
              "  • 溯源删除：撤销某次资料包导入操作，批次内部依赖互不保护"),
+            ("⭐ 收藏与评分",
+             "在 Var 详情里给场景评分：\n"
+             "  • ❤ 收藏：该场景所在压缩包建议保留，不会自动清理\n"
+             "  • 👍 喜欢：保留，压缩包标记为待定\n"
+             "  • 👎 不喜欢：没有收藏、且已装场景全部不喜欢时，压缩包建议可删\n"
+             "  • 清除评分：回到未评级\n\n"
+             "评分只作用于已安装场景；它不会直接删除任何东西，只影响「📦 源包」窗口的建议。"),
+            ("📦 源包收藏与清理",
+             "用于清理外部下载目录里的 .zip（不清理 AddonPackages）：\n"
+             "  • 扫描每个压缩包，显示包内 var 数、已安装数、未导入数与体积\n"
+             "  • 汇总包内已安装场景的评分，给出 收藏/待定/可删 建议\n"
+             "  • 可手动把某个包标为收藏、待定、可删，或恢复自动\n"
+             "  • 删除只删除选中的「可删」zip；有未导入 var 时会提示会丢失多少\n"
+             "  • 收藏包不会被批量删除；已安装的 var 完全不受影响\n\n"
+             "源包目录在「⚙ 设置 → 源包目录」中指定。"),
             ("🎬 场景可游玩度",
              "VaM 的 Saves/scene 里不全是可游玩场景。vargo 会读取场景 JSON 的 atom 组成：\n"
              "  • 场景：≥2 个 Person，或 1 个 Person + 明显道具/音频/UI（剧情入口）\n"
@@ -2051,6 +2083,9 @@ class VargoApp:
 
         self.var_canvas.clear()
         vars = self.db.get_all_vars()
+        ratings = self.db.get_var_ratings()
+        if getattr(self, 'favorite_only_var', None) and self.favorite_only_var.get():
+            vars = [v for v in vars if ratings.get(v.name, 0) == 2]
         if getattr(self, 'playable_only_var', None) and self.playable_only_var.get():
             vars = [v for v in vars
                     if v.var_type.value != 'scene' or not v.scene_kind
@@ -2069,7 +2104,9 @@ class VargoApp:
                 except Exception:
                     dep_count, missing = 0, 0
             missing_total += 1 if missing else 0
-            info_text = f"{size_str} · {date_str} · {dep_count} 依赖"
+            rating = ratings.get(var.name, 0)
+            rating_mark = {2: '❤ ', 1: '👍 ', -1: '👎 '}.get(rating, '')
+            info_text = f"{rating_mark}{size_str} · {date_str} · {dep_count} 依赖"
             var_type_val = var.var_type.value if var.var_type else 'unknown'
             self.var_canvas.add_item(
                 var_name=var.name,
@@ -2091,11 +2128,12 @@ class VargoApp:
         playable_count = sum(1 for v in vars
                              if v.var_type and v.var_type.value == 'scene'
                              and getattr(v, 'scene_kind', '') == 'playable')
+        favorite_count = sum(1 for v in vars if ratings.get(v.name, 0) == 2)
         acc_count = len(vars) - main_count
         self.list_stats_label.config(
-            text=f"场景 {main_count}（可游玩 {playable_count}） · 配件 {acc_count}")
+            text=f"场景 {main_count}（可游玩 {playable_count}） · 配件 {acc_count} · ❤ {favorite_count}")
         self.library_stats_label.config(
-            text=f"共 {len(vars)} 个 Var · 场景 {main_count} · 有缺失依赖 {missing_total} 个")
+            text=f"共 {len(vars)} 个 Var · 场景 {main_count} · 收藏 {favorite_count} · 有缺失依赖 {missing_total} 个")
         self.status_label.config(text=f"共 {len(vars)} 个 Var")
 
     def _sort_vars(self, vars):
@@ -2139,6 +2177,8 @@ class VargoApp:
             return
 
         var_name = item['name']
+        self._selected_var_name = var_name
+        self._selected_item = item
         var_info = None
         if self.remover:
             var_info = self.remover.get_var_detailed_info(var_name)
@@ -2146,6 +2186,7 @@ class VargoApp:
                 var_info = self.remover.get_var_info(var_name)
         if not var_info:
             return
+        var_info['rating'] = self.db.get_var_rating(var_name)
 
         # 兜底：老接口返回的是字符串依赖，转成带解析状态的结构
         dependencies = var_info.get('dependencies') or []
@@ -2191,6 +2232,34 @@ class VargoApp:
             dependent_details=var_info.get('dependents'),
             content_refs=content_refs,
         )
+
+    def _rate_selected_var(self, rating: int):
+        if not self.db or not self._selected_var_name:
+            return
+        self.db.set_var_rating(self._selected_var_name, rating)
+        self._refresh_var_list()
+        for item in self.var_canvas.filtered_items:
+            if item['name'] == self._selected_var_name:
+                self._on_var_selected(item)
+                break
+
+    def _open_archive_manager(self):
+        if not self.db:
+            messagebox.showwarning("警告", "请先配置 AddonPackages 目录", parent=self.root)
+            return
+        dirs = self.config.get('archive_dirs') or []
+        archive_dir = dirs[0] if isinstance(dirs, list) and dirs else ''
+        dialog = ArchiveDialog(
+            self.root, self.db, self.config.get('addon_packages_dir', ''),
+            archive_dir, self.colors,
+            on_changed=self._refresh_var_list,
+            on_save_dir=self._save_archive_dir,
+        )
+        dialog.focus_set()
+
+    def _save_archive_dir(self, path: str):
+        self.config['archive_dirs'] = [path] if path else []
+        self._save_config_file()
 
     def _on_var_double_click(self, item: dict):
         if not item or not self.remover:

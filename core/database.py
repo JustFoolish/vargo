@@ -3,7 +3,7 @@ import os
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from models import VarInfo, ImportRecord, DependencyEdge, VarType
 
@@ -80,6 +80,18 @@ class Database:
                     file_size INTEGER NOT NULL DEFAULT 0,
                     mtime REAL NOT NULL DEFAULT 0,
                     scanned_at TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS var_ratings (
+                    var_name TEXT PRIMARY KEY,
+                    rating INTEGER NOT NULL,
+                    updated_at TIMESTAMP NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS archive_status (
+                    path TEXT PRIMARY KEY,
+                    status TEXT NOT NULL DEFAULT '',
+                    updated_at TIMESTAMP NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_vars_name ON vars(name);
@@ -163,12 +175,55 @@ class Database:
         with self._get_connection() as conn:
             conn.execute("UPDATE vars SET var_type = ? WHERE name = ?", (var_type, name))
 
+    # ============================================================
+    # 收藏评分 / 源包状态
+    # ============================================================
+
+    def set_var_rating(self, var_name: str, rating: int):
+        """rating: 2=收藏, 1=喜欢, -1=不喜欢, 0=清除"""
+        with self._get_connection() as conn:
+            if rating == 0:
+                conn.execute("DELETE FROM var_ratings WHERE var_name = ?", (var_name,))
+            else:
+                conn.execute("""
+                    INSERT OR REPLACE INTO var_ratings (var_name, rating, updated_at)
+                    VALUES (?, ?, ?)
+                """, (var_name, rating, datetime.now().isoformat()))
+
+    def get_var_ratings(self) -> Dict[str, int]:
+        with self._get_connection() as conn:
+            return {row['var_name']: row['rating']
+                    for row in conn.execute("SELECT var_name, rating FROM var_ratings")}
+
+    def get_var_rating(self, var_name: str) -> int:
+        with self._get_connection() as conn:
+            row = conn.execute("SELECT rating FROM var_ratings WHERE var_name = ?",
+                               (var_name,)).fetchone()
+            return row['rating'] if row else 0
+
+    def set_archive_status(self, path: str, status: str):
+        """status: keep/review/delete；空字符串表示恢复自动建议"""
+        with self._get_connection() as conn:
+            if not status:
+                conn.execute("DELETE FROM archive_status WHERE path = ?", (path,))
+            else:
+                conn.execute("""
+                    INSERT OR REPLACE INTO archive_status (path, status, updated_at)
+                    VALUES (?, ?, ?)
+                """, (path, status, datetime.now().isoformat()))
+
+    def get_archive_statuses(self) -> Dict[str, str]:
+        with self._get_connection() as conn:
+            return {row['path']: row['status']
+                    for row in conn.execute("SELECT path, status FROM archive_status")}
+
     def remove_var(self, var_name: str) -> bool:
         with self._get_connection() as conn:
             cursor = conn.execute("DELETE FROM vars WHERE name = ?", (var_name,))
             # 内容级引用缓存跟随 var 一起清理
             conn.execute("DELETE FROM content_refs WHERE depender = ?", (var_name,))
             conn.execute("DELETE FROM content_scan WHERE var_name = ?", (var_name,))
+            conn.execute("DELETE FROM var_ratings WHERE var_name = ?", (var_name,))
             return cursor.rowcount > 0
 
     def rename_var(self, old_name: str, new_name: str) -> bool:
