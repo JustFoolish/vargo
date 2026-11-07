@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 
 from core.var_parser import VarParser
 from models import VarType
+from core.importer import Importer
 
 try:
     from PIL import Image, ImageTk
@@ -27,17 +28,22 @@ SCENE_KIND_LABELS = {
 
 class ArchivePreviewWindow(tk.Toplevel):
     def __init__(self, parent, archive_path: str, colors: Dict[str, str],
-                 passwords: Optional[List[str]] = None, on_status=None):
+                 passwords: Optional[List[str]] = None, on_status=None,
+                 database=None, addon_dir: str = '', on_imported=None):
         super().__init__(parent)
         self.parent = parent
         self.archive_path = archive_path
         self.colors = colors
         self.passwords = passwords or []
         self.on_status = on_status
+        self.database = database
+        self.addon_dir = addon_dir
+        self.on_imported = on_imported
         self.temp_dir: Optional[str] = None
         self.items: List[dict] = []
         self._photos: Dict[int, object] = {}
         self._extracting = False
+        self._importing = False
 
         self.title(f"场景预览 - {os.path.basename(archive_path)}")
         self.geometry("1060x720")
@@ -94,7 +100,11 @@ class ArchivePreviewWindow(tk.Toplevel):
 
         btn_frame = tk.Frame(self, bg=self.colors['bg_primary'])
         btn_frame.pack(fill='x', padx=14, pady=(0, 10))
-        tk.Label(btn_frame, text="直接标记这个压缩包：", bg=self.colors['bg_primary'],
+        self.import_btn = self._button(btn_frame, "📥 导入当前场景", self._import_selected,
+                                       self.colors['accent_green'])
+        self.import_btn.pack(side='left', padx=4)
+        self.import_btn.config(state='disabled')
+        tk.Label(btn_frame, text="  直接标记这个压缩包：", bg=self.colors['bg_primary'],
                  fg=self.colors['text_secondary'], font=('Segoe UI', 9)).pack(side='left')
         for label, status, color in (
                 ('❤ 收藏（保留）', 'keep', self.colors['accent_green']),
@@ -171,6 +181,8 @@ class ArchivePreviewWindow(tk.Toplevel):
             self.scene_list.insert('end', f"[{kind}] {item['name']}")
         self.scene_list.selection_set(0)
         self._show_selected()
+        if self.import_btn:
+            self.import_btn.config(state='normal')
 
     def _scan_scenes(self):
         for root, _, files in os.walk(self.temp_dir):
@@ -221,6 +233,58 @@ class ArchivePreviewWindow(tk.Toplevel):
                               f"内部路径: {os.path.relpath(item['path'], self.temp_dir)}")
         self.meta_text.config(state='disabled')
 
+    def _import_selected(self):
+        if self._importing:
+            return
+        if not self.database or not self.addon_dir:
+            messagebox.showwarning("无法导入", "没有配置 AddonPackages 目录。", parent=self)
+            return
+        selection = self.scene_list.curselection()
+        if not selection or selection[0] >= len(self.items):
+            messagebox.showinfo("提示", "请先选择一个场景", parent=self)
+            return
+        item = self.items[selection[0]]
+        if not messagebox.askyesno(
+                "导入场景",
+                f"将场景导入 AddonPackages：\n{item['name']}\n\n"
+                f"会连同它需要的依赖一起导入；已有文件会跳过。继续？",
+                parent=self):
+            return
+
+        self._importing = True
+        self.import_btn.config(state='disabled')
+        self.status_label.config(text=f"正在导入 {item['name']} ...")
+
+        def work():
+            try:
+                importer = Importer(self.database, self.addon_dir, '')
+                result = importer.analyze_import(self.temp_dir)
+                target = next((v for v in result.main_vars if v.name == item['name']), None)
+                if target is None:
+                    self.after(0, lambda: self._import_done(False, "在包内没有找到该主场景", item['name']))
+                    return
+                result.selected_main_var = target
+                result.selected_main_var_path = target._source_path or item['path']
+                ok, msg = importer.execute_import(self.temp_dir, result,
+                                                  source_label=self.archive_path)
+                self.after(0, lambda: self._import_done(ok, msg, item['name']))
+            except Exception as exc:  # noqa: BLE001
+                self.after(0, lambda e=exc: self._import_done(False, str(e), item['name']))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _import_done(self, success: bool, message: str, scene_name: str = ''):
+        self._importing = False
+        self.import_btn.config(state='normal')
+        if success:
+            self.status_label.config(text=f"已导入：{message}")
+            if self.on_imported:
+                self.on_imported(scene_name)
+            messagebox.showinfo("导入完成", message, parent=self)
+        else:
+            self.status_label.config(text="导入失败")
+            messagebox.showerror("导入失败", message, parent=self)
+
     def _mark(self, status: str):
         if self.on_status:
             result = self.on_status(status)
@@ -229,8 +293,8 @@ class ArchivePreviewWindow(tk.Toplevel):
         self.status_label.config(text=f"已标记为：{ {'keep': '收藏', 'review': '待定', 'delete': '可删'}.get(status, status) }")
 
     def _close(self):
-        if self._extracting:
-            messagebox.showinfo("请稍候", "正在解压压缩包，完成后才能关闭预览窗口。", parent=self)
+        if self._extracting or self._importing:
+            messagebox.showinfo("请稍候", "正在处理压缩包，完成后才能关闭预览窗口。", parent=self)
             return
         if self.temp_dir and os.path.isdir(self.temp_dir):
             shutil.rmtree(self.temp_dir, ignore_errors=True)

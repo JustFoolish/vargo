@@ -272,7 +272,15 @@ class ArchiveDialog(tk.Toplevel):
             self, info.path, self.colors,
             passwords=self.zip_passwords,
             on_status=lambda status, path=info.path: self._mark_path(path, status),
+            database=self.database,
+            addon_dir=self.addon_dir,
+            on_imported=lambda name, path=info.path: self._on_preview_imported(path, name),
         )
+
+    def _on_preview_imported(self, path: str, scene_name: str = ''):
+        """预览里导入场景后，先把源包标为收藏并刷新覆盖率。"""
+        self._mark_path(path, KEEP)
+        self._load()
 
     def _mark_path(self, path: str, status: str):
         info = next((item for item in self.infos if item.path == path), None)
