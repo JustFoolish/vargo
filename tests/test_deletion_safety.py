@@ -180,3 +180,12 @@ def test_version_parser_rules():
     assert dep_satisfied_by('A.B.latest', 'A.B.1')
     assert dep_satisfied_by('A.B', 'A.B.9')
     assert best_match('A.B.4', ['A.B.3', 'A.B.6', 'A.B.5']) == 'A.B.6'
+def test_estimate_deletion_bytes_matches_disk_files(tmp_path):
+    db, addon, remover, _ = build_library(tmp_path, [
+        ('Scene.Main.1', ['Unique.Dep.1']),
+        ('Unique.Dep.1', []),
+    ])
+    plan = remover.analyze_deletion('Scene.Main.1')
+    expected = (os.path.getsize(os.path.join(addon, 'Scene.Main.1.var'))
+                + os.path.getsize(os.path.join(addon, 'Unique.Dep.1.var')))
+    assert remover.estimate_deletion_bytes(plan) == expected

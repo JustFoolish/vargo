@@ -995,6 +995,8 @@ class VargoApp:
              "  • 资料包批次信息（可溯源删除整个批次）"),
             ("🗑 删除 Var",
              "选中 var 后点击「删除」按钮：\n"
+             "  • 删除确认框顶部会显示预计释放的磁盘空间（主 Var + 将删除的独立依赖）\n"
+             "    受保护依赖保留，不计入；确认按钮也会标明“释放 X”\n"
              "  • 系统会递归分析所有传递依赖\n"
              "  • 被其他 var 依赖的 var 受级联保护，不会被删除\n"
              "  • 版本按 VaM 规则判断：声明 X.4 时装有 X.5/X.6 也算满足，不会误删\n"
@@ -1870,9 +1872,18 @@ class VargoApp:
         if delete_old and old_versions:
             shown = '\n'.join(f"  · {name}" for name in old_versions[:8])
             more = f"\n  ... 共 {len(old_versions)} 个" if len(old_versions) > 8 else ''
+            old_bytes = 0
+            for old_name in old_versions:
+                record = self.db.get_var(old_name) if self.db else None
+                if record and record.file_path and os.path.exists(record.file_path):
+                    try:
+                        old_bytes += os.path.getsize(record.file_path)
+                    except OSError:
+                        pass
             if not messagebox.askyesno(
                     "删除旧版本",
                     f"导入完成后将删除旧版本：\n{shown}{more}\n\n"
+                    f"旧版本文件约 {self._format_file_size(old_bytes)}（依赖清理另计）。\n"
                     f"仍被其他内容需要的依赖会保留，只被旧版本使用的依赖会一起清理。\n\n继续？",
                     parent=self.root):
                 return
@@ -1917,6 +1928,7 @@ class VargoApp:
         blocked = []
         failed = []
         kept_deps = set()
+        freed_bytes = 0
         for name in old_names:
             try:
                 plan = self.remover.analyze_deletion(name)
@@ -1929,16 +1941,18 @@ class VargoApp:
                 blocked.append((name, plan.blocked_reason))
                 continue
             kept_deps.update(plan.protected_deps)
+            reclaim = self.remover.estimate_deletion_bytes(plan)
             ok, msg = self.remover.execute_deletion(name, plan)
             if ok:
                 removed.append(name)
+                freed_bytes += reclaim
             else:
                 failed.append((name, msg))
             self.remover.invalidate()
 
         self._refresh_var_list()
 
-        lines = [f"已删除旧版本 {len(removed)} 个。"]
+        lines = [f"已删除旧版本 {len(removed)} 个，释放 {self._format_file_size(freed_bytes)}。"]
         if removed:
             lines.append('  · ' + '\n  · '.join(removed[:10]))
             if len(removed) > 10:
@@ -1979,6 +1993,7 @@ class VargoApp:
             return
 
         kept = list(plan.protected_deps)
+        reclaim_bytes = self.remover.estimate_deletion_bytes(plan)
         ok, msg = self.remover.execute_deletion(var_name, plan)
         self.remover.invalidate()
         self._refresh_var_list()
@@ -1993,7 +2008,7 @@ class VargoApp:
             kept_text = f'\n\n仍被其他包需要的 {len(kept)} 个依赖已保留：\n{shown}{more}'
         messagebox.showinfo(
             "仅补齐依赖完成",
-            f"场景 {var_name} 已删除。{kept_text}\n\n"
+            f"场景 {var_name} 已删除，释放 {self._format_file_size(reclaim_bytes)}。{kept_text}\n\n"
             f"只被该场景使用的依赖也已一并清理。",
             parent=self.root)
 
@@ -2034,7 +2049,9 @@ class VargoApp:
             return
 
         # 显示删除预览
-        msg = f"将删除:\n- {var_name}"
+        reclaim_bytes = self.remover.estimate_deletion_bytes(plan) if self.remover else 0
+        reclaim_str = self._format_file_size(reclaim_bytes) if reclaim_bytes else '0 B'
+        msg = f"将删除:\n- {var_name}\n\n预计释放磁盘空间: {reclaim_str}"
         if plan.deletable_deps:
             msg += f"\n- 依赖: {', '.join(plan.deletable_deps[:5])}"
             if len(plan.deletable_deps) > 5:
@@ -2360,12 +2377,18 @@ class VargoApp:
         var_name = selected_item['name']
         var_data = selected_item.get('data')
         var_size = var_data.file_size if var_data and hasattr(var_data, 'file_size') else 0
-        size_str = self._format_file_size(var_size) if var_size else 'N/A'
+        var_path = getattr(var_data, 'file_path', None) if var_data else None
+        if var_path and os.path.exists(var_path):
+            try:
+                var_size = os.path.getsize(var_path)
+            except OSError:
+                pass
+        size_str = self._format_file_size(var_size) if var_size else '0 B'
 
         plan = self.remover.analyze_deletion(var_name) if self.remover else None
 
         if not plan:
-            if messagebox.askyesno("确认", f"未找到 {var_name} 的导入记录，但会删除该 Var 文件。\n文件大小: {size_str}\n\n确定要删除吗？", parent=self.root):
+            if messagebox.askyesno("确认", f"未找到 {var_name} 的导入记录，但会删除该 Var 文件。\n预计释放磁盘空间: {size_str}\n\n确定要删除吗？", parent=self.root):
                 self._delete_var_directly(var_name)
             return
 
@@ -2408,6 +2431,7 @@ class VargoApp:
                 self.remover.invalidate()
 
         # 显示自定义删除确认对话框
+        reclaim_bytes = self.remover.estimate_deletion_bytes(plan)
         dialog = DeleteConfirmDialog(
             self.root,
             var_name=var_name,
@@ -2419,6 +2443,7 @@ class VargoApp:
             batch_id=plan.batch_id,
             batch_vars=plan.batch_vars,
             content_coverage=(plan.content_scanned, plan.content_total),
+            reclaim_bytes=reclaim_bytes,
         )
         dialog.show()
 
@@ -2564,7 +2589,8 @@ class VargoApp:
                 self.remover.invalidate()
 
         dialog = BatchDeleteConfirmDialog(self.root, plan,
-                                           on_confirm=on_confirm)
+                                           on_confirm=on_confirm,
+                                           reclaim_bytes=self.remover.estimate_batch_deletion_bytes(plan))
         dialog.show()
 
     def _view_batch(self, batch_id: str):

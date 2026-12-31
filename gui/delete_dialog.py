@@ -7,7 +7,7 @@ class DeleteConfirmDialog:
                  protected_deps: list, protected_with_dependents: dict,
                  on_confirm=None, on_cancel=None,
                  batch_id: str = None, batch_vars: list = None,
-                 content_coverage: tuple = None):
+                 content_coverage: tuple = None, reclaim_bytes: int = 0):
         self.parent = parent
         self.var_name = var_name
         self.var_info = var_info
@@ -20,6 +20,7 @@ class DeleteConfirmDialog:
         self.result = False
         self.batch_id = batch_id
         self.batch_vars = batch_vars or []
+        self.reclaim_bytes = reclaim_bytes or 0
 
         self.colors = {
             'bg_primary': '#1a2634',
@@ -56,13 +57,23 @@ class DeleteConfirmDialog:
 
     def _create_widgets(self):
         self.dialog.columnconfigure(0, weight=1)
-        self.dialog.rowconfigure(1, weight=1)
+        self.dialog.rowconfigure(2, weight=1)
+
+        # === 预计释放空间（醒目横幅） ===
+        self.space_frame = Frame(self.dialog, bg='#12301f',
+                                 highlightbackground=self.colors['accent_green'],
+                                 highlightthickness=1)
+        self.space_frame.grid(row=0, column=0, sticky='ew', padx=15, pady=(15, 0))
+        self.space_label = Label(
+            self.space_frame, text="", bg='#12301f', fg=self.colors['accent_green'],
+            font=('Segoe UI', 13, 'bold'), justify='left', anchor='w')
+        self.space_label.pack(fill='x', padx=14, pady=9)
 
         # === 顶部警告横幅 (有受保护依赖时显示) ===
         self.warning_frame = Frame(self.dialog, bg=self.colors['warning_bg'],
                                    highlightbackground=self.colors['warning_border'],
                                    highlightthickness=1)
-        self.warning_frame.grid(row=0, column=0, sticky='ew', padx=15, pady=(15, 0))
+        self.warning_frame.grid(row=1, column=0, sticky='ew', padx=15, pady=(8, 0))
 
         self.warning_label = Label(
             self.warning_frame,
@@ -75,7 +86,7 @@ class DeleteConfirmDialog:
 
         # === 主内容 ===
         content_frame = Frame(self.dialog, bg=self.colors['bg_primary'])
-        content_frame.grid(row=1, column=0, sticky='nsew', padx=15, pady=(10, 10))
+        content_frame.grid(row=2, column=0, sticky='nsew', padx=15, pady=(10, 10))
         content_frame.columnconfigure(0, weight=1)
         content_frame.rowconfigure(0, weight=1)
 
@@ -100,7 +111,7 @@ class DeleteConfirmDialog:
 
         # === 底部按钮 ===
         bottom_frame = Frame(self.dialog, bg=self.colors['bg_primary'])
-        bottom_frame.grid(row=2, column=0, sticky='ew', padx=15, pady=(0, 15))
+        bottom_frame.grid(row=3, column=0, sticky='ew', padx=15, pady=(0, 15))
 
         # 左侧提示
         self.bottom_hint = Label(
@@ -143,6 +154,13 @@ class DeleteConfirmDialog:
         info = self.var_info
         deps = info.get('dependencies', []) if info else []
         dependents = info.get('dependents', []) if info else []
+
+        size_text = self._format_size(self.reclaim_bytes)
+        if self.reclaim_bytes:
+            self.space_label.config(text=f"💾 预计释放磁盘空间：{size_text}")
+        else:
+            self.space_label.config(text="💾 预计释放磁盘空间：0 B（仅清理数据库记录）")
+        self.confirm_btn.config(text=f"确认删除（释放 {size_text}）")
 
         # 判断是否有受保护的依赖
         has_protected = len(self.protected_deps) > 0
@@ -231,6 +249,8 @@ class DeleteConfirmDialog:
 
         lines.append("")
         lines.append("═══ 删除汇总 ═══")
+        lines.append(f"  预计释放磁盘空间: {size_text}")
+        lines.append("  （主 Var + 将删除的独立依赖；受保护依赖保留，不计入）")
         lines.append(f"  将删除主 Var: {self.var_name}")
         lines.append(f"  将删除独立依赖: {len(self.deletable_deps)} 个")
         if self.deletable_deps:
@@ -289,7 +309,7 @@ class DeleteConfirmDialog:
 
     def _format_size(self, size_bytes: int) -> str:
         if not size_bytes:
-            return 'N/A'
+            return '0 B'
         for unit in ['B', 'KB', 'MB', 'GB']:
             if size_bytes < 1024:
                 return f"{size_bytes:.2f} {unit}"
@@ -316,7 +336,7 @@ class DeleteConfirmDialog:
 class BatchDeleteConfirmDialog:
     """批次删除确认对话框 — 显示批次内所有 var 的删除/保护情况"""
 
-    def __init__(self, parent, plan, on_confirm=None, on_cancel=None):
+    def __init__(self, parent, plan, on_confirm=None, on_cancel=None, reclaim_bytes: int = 0):
         """
         plan: BatchDeletionPlan
         """
@@ -324,6 +344,7 @@ class BatchDeleteConfirmDialog:
         self.plan = plan
         self.on_confirm = on_confirm
         self.on_cancel = on_cancel
+        self.reclaim_bytes = reclaim_bytes or 0
         self.result = False
 
         self.colors = {
@@ -360,13 +381,23 @@ class BatchDeleteConfirmDialog:
 
     def _create_widgets(self):
         self.dialog.columnconfigure(0, weight=1)
-        self.dialog.rowconfigure(1, weight=1)
+        self.dialog.rowconfigure(2, weight=1)
+
+        # 预计释放空间（醒目横幅）
+        self.space_frame = Frame(self.dialog, bg='#12301f',
+                                 highlightbackground=self.colors['accent_green'],
+                                 highlightthickness=1)
+        self.space_frame.grid(row=0, column=0, sticky='ew', padx=15, pady=(15, 0))
+        self.space_label = Label(
+            self.space_frame, text="", bg='#12301f', fg=self.colors['accent_green'],
+            font=('Segoe UI', 13, 'bold'), justify='left', anchor='w')
+        self.space_label.pack(fill='x', padx=14, pady=9)
 
         # 顶部警告
         self.warning_frame = tk.Frame(self.dialog, bg=self.colors['warning_bg'],
                                        highlightbackground=self.colors['warning_border'],
                                        highlightthickness=1)
-        self.warning_frame.grid(row=0, column=0, sticky='ew', padx=15, pady=(15, 0))
+        self.warning_frame.grid(row=1, column=0, sticky='ew', padx=15, pady=(8, 0))
 
         self.warning_label = tk.Label(
             self.warning_frame, text="",
@@ -378,7 +409,7 @@ class BatchDeleteConfirmDialog:
 
         # 主内容
         content_frame = tk.Frame(self.dialog, bg=self.colors['bg_primary'])
-        content_frame.grid(row=1, column=0, sticky='nsew', padx=15, pady=(10, 10))
+        content_frame.grid(row=2, column=0, sticky='nsew', padx=15, pady=(10, 10))
         content_frame.columnconfigure(0, weight=1)
         content_frame.rowconfigure(0, weight=1)
 
@@ -399,7 +430,7 @@ class BatchDeleteConfirmDialog:
 
         # 底部按钮
         bottom_frame = tk.Frame(self.dialog, bg=self.colors['bg_primary'])
-        bottom_frame.grid(row=2, column=0, sticky='ew', padx=15, pady=(0, 15))
+        bottom_frame.grid(row=3, column=0, sticky='ew', padx=15, pady=(0, 15))
 
         self.bottom_hint = tk.Label(
             bottom_frame, text="",
@@ -440,6 +471,13 @@ class BatchDeleteConfirmDialog:
     def _populate_data(self):
         plan = self.plan
         has_protected = len(plan.protected_vars) > 0
+
+        size_text = self._format_size(self.reclaim_bytes)
+        if self.reclaim_bytes:
+            self.space_label.config(text=f"💾 预计释放磁盘空间：{size_text}")
+        else:
+            self.space_label.config(text="💾 预计释放磁盘空间：0 B（仅清理数据库记录）")
+        self.confirm_btn.config(text=f"确认删除（释放 {size_text}）")
 
         content_scanned = getattr(plan, 'content_scanned', 0)
         content_total = getattr(plan, 'content_total', 0)
@@ -503,6 +541,8 @@ class BatchDeleteConfirmDialog:
 
         lines.append("")
         lines.append("═══ 删除汇总 ═══")
+        lines.append(f"  预计释放磁盘空间: {size_text}")
+        lines.append("  （按磁盘真实文件大小估算；受保护依赖保留，不计入）")
         lines.append(f"  资料包共 {len(plan.batch_scope)} 个 Var")
         lines.append(f"  将删除: {len(plan.deletable_vars)} 个")
         lines.append(f"  受保护: {len(plan.protected_vars)} 个")
@@ -542,6 +582,16 @@ class BatchDeleteConfirmDialog:
             self.bottom_hint.config(
                 text="✓ 批次内无外部依赖，可安全全部删除",
                 fg=self.colors['accent_green'])
+
+    def _format_size(self, size_bytes: int) -> str:
+        if not size_bytes:
+            return '0 B'
+        value = float(size_bytes)
+        for unit in ['B', 'KB', 'MB', 'GB']:
+            if value < 1024:
+                return f"{value:.2f} {unit}"
+            value /= 1024
+        return f"{value:.2f} TB"
 
     def _do_confirm(self):
         self.result = True

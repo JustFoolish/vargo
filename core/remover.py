@@ -112,6 +112,33 @@ class Remover:
         ]
         return batch_id, batch_vars
 
+    def _sum_existing_var_bytes(self, names: List[str]) -> int:
+        """按磁盘真实文件大小计算这些 var 共占多少字节（忽略已不存在的文件）。"""
+        total = 0
+        for name in names:
+            record = self.database.get_var(name)
+            path = record.file_path if record else None
+            if not path or not os.path.exists(path):
+                continue
+            try:
+                total += os.path.getsize(path)
+            except OSError:
+                continue
+        return total
+
+    def estimate_deletion_bytes(self, plan: DeletionPlan) -> int:
+        """单个 var 删除计划预计可释放的磁盘空间（主 var + 将删除的独立依赖）。"""
+        if not plan:
+            return 0
+        names = [plan.main_var] + list(plan.deletable_deps or [])
+        return self._sum_existing_var_bytes(names)
+
+    def estimate_batch_deletion_bytes(self, plan: BatchDeletionPlan) -> int:
+        """批次删除计划预计可释放的磁盘空间。"""
+        if not plan:
+            return 0
+        return self._sum_existing_var_bytes(list(plan.deletable_vars or []))
+
     def execute_deletion(self, main_var_name: str, plan: DeletionPlan = None) -> Tuple[bool, str]:
         try:
             # 执行前按磁盘真实状态重新评估，避免使用过期的删除计划
