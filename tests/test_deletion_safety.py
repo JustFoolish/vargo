@@ -189,3 +189,50 @@ def test_estimate_deletion_bytes_matches_disk_files(tmp_path):
     expected = (os.path.getsize(os.path.join(addon, 'Scene.Main.1.var'))
                 + os.path.getsize(os.path.join(addon, 'Unique.Dep.1.var')))
     assert remover.estimate_deletion_bytes(plan) == expected
+
+    ok, _ = remover.execute_deletion('Scene.Main.1', plan)
+    assert ok
+    assert remover.last_freed_bytes == expected, '实际释放应按成功删除的文件累计'
+
+
+def test_estimate_batch_deletion_bytes_matches_actual(tmp_path):
+    db, addon, remover, _ = build_library(tmp_path, [
+        ('Pack.Scene.1', ['Pack.Dep.1']),
+        ('Pack.Dep.1', []),
+    ])
+    db.create_batch('b1', 'Pack.zip', 'zip')
+    db.add_batch_var('b1', 'Pack.Scene.1', 'main')
+    db.add_batch_var('b1', 'Pack.Dep.1')
+
+    plan = remover.analyze_batch_deletion('b1')
+    expected = (os.path.getsize(os.path.join(addon, 'Pack.Scene.1.var'))
+                + os.path.getsize(os.path.join(addon, 'Pack.Dep.1.var')))
+    assert remover.estimate_batch_deletion_bytes(plan) == expected
+
+    ok, msg = remover.execute_batch_deletion(plan)
+    assert ok, msg
+    assert remover.last_freed_bytes == expected
+
+
+def test_partial_deletion_reports_actual_freed(tmp_path, monkeypatch):
+    db, addon, remover, _ = build_library(tmp_path, [
+        ('Scene.Main.1', ['Unique.Dep.1']),
+        ('Unique.Dep.1', []),
+    ])
+    plan = remover.analyze_deletion('Scene.Main.1')
+    main_size = os.path.getsize(os.path.join(addon, 'Scene.Main.1.var'))
+    original_remove = os.remove
+
+    def fake_remove(path):
+        if os.path.basename(path).startswith('Unique.Dep.1'):
+            raise PermissionError('locked for test')
+        return original_remove(path)
+
+    monkeypatch.setattr(os, 'remove', fake_remove)
+    ok, msg = remover.execute_deletion('Scene.Main.1', plan)
+    assert ok is False
+    assert '实际释放' in msg
+    assert remover.last_freed_bytes == main_size
+    assert os.path.exists(os.path.join(addon, 'Unique.Dep.1.var'))
+
+

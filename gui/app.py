@@ -997,6 +997,7 @@ class VargoApp:
              "选中 var 后点击「删除」按钮：\n"
              "  • 删除确认框顶部会显示预计释放的磁盘空间（主 Var + 将删除的独立依赖）\n"
              "    受保护依赖保留，不计入；确认按钮也会标明“释放 X”\n"
+             "  • 确认框是按当前文件大小估算；删除完成后显示实际释放（成功删除的文件累计）\n"
              "  • 系统会递归分析所有传递依赖\n"
              "  • 被其他 var 依赖的 var 受级联保护，不会被删除\n"
              "  • 版本按 VaM 规则判断：声明 X.4 时装有 X.5/X.6 也算满足，不会误删\n"
@@ -1941,11 +1942,10 @@ class VargoApp:
                 blocked.append((name, plan.blocked_reason))
                 continue
             kept_deps.update(plan.protected_deps)
-            reclaim = self.remover.estimate_deletion_bytes(plan)
             ok, msg = self.remover.execute_deletion(name, plan)
             if ok:
                 removed.append(name)
-                freed_bytes += reclaim
+                freed_bytes += self.remover.last_freed_bytes
             else:
                 failed.append((name, msg))
             self.remover.invalidate()
@@ -1993,8 +1993,8 @@ class VargoApp:
             return
 
         kept = list(plan.protected_deps)
-        reclaim_bytes = self.remover.estimate_deletion_bytes(plan)
         ok, msg = self.remover.execute_deletion(var_name, plan)
+        actual_freed = self.remover.last_freed_bytes
         self.remover.invalidate()
         self._refresh_var_list()
         if not ok:
@@ -2008,7 +2008,7 @@ class VargoApp:
             kept_text = f'\n\n仍被其他包需要的 {len(kept)} 个依赖已保留：\n{shown}{more}'
         messagebox.showinfo(
             "仅补齐依赖完成",
-            f"场景 {var_name} 已删除，释放 {self._format_file_size(reclaim_bytes)}。{kept_text}\n\n"
+            f"场景 {var_name} 已删除，实际释放 {self._format_file_size(actual_freed)}。{kept_text}\n\n"
             f"只被该场景使用的依赖也已一并清理。",
             parent=self.root)
 

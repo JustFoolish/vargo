@@ -20,6 +20,7 @@ class Remover:
         self.addon_packages_dir = addon_packages_dir
         self.thumbnail_dir = os.path.join(addon_packages_dir, '.var_thumbnails')
         self._index: Optional[LibraryIndex] = None
+        self.last_freed_bytes = 0
 
     # ------------------------------------------------------------------
     # 索引
@@ -114,10 +115,14 @@ class Remover:
 
     def _sum_existing_var_bytes(self, names: List[str]) -> int:
         """按磁盘真实文件大小计算这些 var 共占多少字节（忽略已不存在的文件）。"""
+        index = self._get_index()
         total = 0
         for name in names:
-            record = self.database.get_var(name)
-            path = record.file_path if record else None
+            package = index.packages.get(name)
+            path = package.path if package else None
+            if not path:
+                record = self.database.get_var(name)
+                path = record.file_path if record else None
             if not path or not os.path.exists(path):
                 continue
             try:
@@ -140,6 +145,7 @@ class Remover:
         return self._sum_existing_var_bytes(list(plan.deletable_vars or []))
 
     def execute_deletion(self, main_var_name: str, plan: DeletionPlan = None) -> Tuple[bool, str]:
+        self.last_freed_bytes = 0
         try:
             # 执行前按磁盘真实状态重新评估，避免使用过期的删除计划
             fresh = self.analyze_deletion(main_var_name)
@@ -181,13 +187,15 @@ class Remover:
             # 否则会出现"删除失败 → 记录没了 → 下次 reconcile 又当新文件加回来"。
             removed_vars: List[str] = []
             locked: List[Tuple[str, str]] = []
-            for var_name, file_path, _ in planned:
+            actual_freed = 0
+            for var_name, file_path, size in planned:
                 if not file_path:
                     removed_vars.append(var_name)
                     continue
                 try:
                     os.remove(file_path)
                     removed_vars.append(var_name)
+                    actual_freed += size
                 except Exception as exc:  # noqa: BLE001
                     locked.append((var_name, str(exc)))
 
@@ -202,22 +210,24 @@ class Remover:
                         pass
 
             self.invalidate()
+            self.last_freed_bytes = actual_freed
 
-            total_size = sum(size for _, _, size in planned)
             if locked:
                 names = '、'.join(name for name, _ in locked[:5])
                 more = f' 等 {len(locked)} 个' if len(locked) > 5 else ''
                 msg = f'部分文件删除失败（可能正被 VaM 占用）：{names}{more}'
                 msg += '\n这些 var 已保留在库中，文件没有删除，不会出现"删了又复活"。'
                 if removed_vars:
-                    msg += f'\n本次已成功删除 {len(removed_vars)} 个 var'
+                    msg += (f'\n本次已成功删除 {len(removed_vars)} 个 var，'
+                            f'实际释放 {self._format_size(actual_freed)}')
                 return False, msg
 
             msg = f'成功删除 {main_var_name}'
             if len(removed_vars) > 1:
-                msg += f' 及 {len(removed_vars) - 1} 个独立依赖 (共{self._format_size(total_size)})'
-            elif total_size:
-                msg += f' (共{self._format_size(total_size)})'
+                msg += (f' 及 {len(removed_vars) - 1} 个独立依赖 '
+                        f'(实际释放 {self._format_size(actual_freed)})')
+            elif actual_freed:
+                msg += f' (实际释放 {self._format_size(actual_freed)})'
             if fresh.protected_deps:
                 msg += f'\n已保留 {len(fresh.protected_deps)} 个仍被其他 var 需要的依赖'
             if not_found and fresh.missing_file:
@@ -271,6 +281,7 @@ class Remover:
         )
 
     def execute_batch_deletion(self, plan: BatchDeletionPlan) -> Tuple[bool, str]:
+        self.last_freed_bytes = 0
         try:
             fresh = self.analyze_batch_deletion(plan.batch_id)
             if fresh is None:
@@ -295,13 +306,15 @@ class Remover:
 
             removed_vars: List[str] = []
             locked: List[Tuple[str, str]] = []
-            for var_name, file_path, _ in planned:
+            actual_freed = 0
+            for var_name, file_path, size in planned:
                 if not file_path:
                     removed_vars.append(var_name)
                     continue
                 try:
                     os.remove(file_path)
                     removed_vars.append(var_name)
+                    actual_freed += size
                 except Exception as exc:  # noqa: BLE001
                     locked.append((var_name, str(exc)))
 
@@ -316,21 +329,23 @@ class Remover:
                 self.database.remove_dependencies_for(var_name)
 
             self.invalidate()
+            self.last_freed_bytes = actual_freed
 
-            total_size = sum(size for _, _, size in planned)
             if locked:
                 names = '、'.join(name for name, _ in locked[:5])
                 more = f' 等 {len(locked)} 个' if len(locked) > 5 else ''
                 msg = f'部分文件删除失败（可能正被 VaM 占用）：{names}{more}'
                 msg += '\n这些 var 已保留在库中，文件没有删除，不会出现"删了又复活"。'
                 if removed_vars:
-                    msg += f'\n本批次已成功删除 {len(removed_vars)} 个 var'
+                    msg += (f'\n本批次已成功删除 {len(removed_vars)} 个 var，'
+                            f'实际释放 {self._format_size(actual_freed)}')
                 if fresh.protected_vars:
                     msg += f'\n另有 {len(fresh.protected_vars)} 个 var 受保护未删除'
                 return False, msg
 
             parts = ['批次删除完成',
-                     f'已删除 {len(removed_vars)} 个 var (共{self._format_size(total_size)})']
+                     f'已删除 {len(removed_vars)} 个 var '
+                     f'(实际释放 {self._format_size(actual_freed)})']
             if fresh.protected_vars:
                 parts.append(f'已保护 {len(fresh.protected_vars)} 个 var（仍被其他 var 依赖）')
             if not_found and len(not_found) < len(planned):
